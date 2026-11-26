@@ -21,6 +21,7 @@ import {
 } from './db.js';
 import { log } from './log.js';
 import { metrics } from './metrics.js';
+import { SLA_HOURS, slaFor, summarizeSla } from './sla.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // UPLOAD_DIR dipakai test agar unggahan tidak mengotori folder server/uploads.
@@ -282,6 +283,7 @@ app.get('/api/meta', (_req, res) => {
     categories: CATEGORIES,
     urgencies: URGENCIES,
     statuses: STATUS_KEYS.map((key) => ({ key, ...STATUS[key] })),
+    sla: SLA_HOURS,
   });
 });
 
@@ -322,7 +324,7 @@ app.get('/api/public/track/:code', (req, res) => {
   if (!report) {
     return res.status(404).json({ error: 'Kode tiket tidak ditemukan. Periksa kembali kode laporan Anda.' });
   }
-  res.json({ report: { ...report }, timeline: getTimeline(report.id) });
+  res.json({ report: { ...report, sla: slaFor(report) }, timeline: getTimeline(report.id) });
 });
 
 // Tolak lebih dulu sebelum multer menulis file, agar API petugas tidak
@@ -489,6 +491,7 @@ adminRouter.get('/reports', (req, res) => {
     const term = `%${String(q).trim()}%`;
     params.push(term, term, term, term);
   }
+  const now = Date.now();
   const rows = db
     .prepare(
       `SELECT r.*, u.name AS technician_name
@@ -503,18 +506,30 @@ adminRouter.get('/reports', (req, res) => {
     .all()
     .map((row) => ({ ...row }));
 
+  // Ringkasan SLA dihitung dari seluruh laporan (bukan hasil filter) supaya angka
+  // eskalasi tidak berubah hanya karena admin sedang menyaring daftar.
+  const slaRows = db
+    .prepare(
+      `SELECT r.id, r.ticket_code, r.title, r.location_name, r.urgency, r.status,
+              r.created_at, r.completed_at, r.updated_at, r.escalated_at,
+              u.name AS technician_name
+       FROM reports r LEFT JOIN users u ON u.id = r.assigned_to`
+    )
+    .all();
+
   res.json({
-    reports: rows.map((row) => ({ ...row })),
+    reports: rows.map((row) => withSla(row, now)),
     stats: publicStats(),
     byCategory,
     statuses: STATUS_KEYS.map((key) => ({ key, ...STATUS[key] })),
+    sla: summarizeSla(slaRows.map((row) => withSla(row, now)), { now }),
   });
 });
 
 adminRouter.get('/reports/:id', (req, res) => {
   const report = getReportById(Number(req.params.id));
   if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
-  res.json({ report: { ...report }, timeline: getTimeline(report.id) });
+  res.json({ report: { ...report, sla: slaFor(report) }, timeline: getTimeline(report.id) });
 });
 
 // Hapus permanen, khusus admin. Dipakai agar kriteria CRUD "Delete" terpenuhi
@@ -877,9 +892,11 @@ techRouter.get('/reports', (req, res) => {
                 datetime(r.created_at) DESC`
     )
     .all(req.user.id);
-  const reports = rows.map((row) => ({ ...row }));
+  const now = Date.now();
+  const reports = rows.map((row) => withSla(row, now));
   res.json({
     reports,
+    sla: summarizeSla(reports, { now, escalationLimit: 5 }),
     stats: {
       assigned: reports.length,
       active: reports.filter((r) => r.status === 'dikerjakan').length,
@@ -893,7 +910,7 @@ techRouter.get('/reports/:id', (req, res) => {
   const report = getReportById(Number(req.params.id));
   if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
   if (report.assigned_to !== req.user.id) return res.status(403).json({ error: 'Laporan ini bukan tugas Anda.' });
-  res.json({ report: { ...report }, timeline: getTimeline(report.id) });
+  res.json({ report: { ...report, sla: slaFor(report) }, timeline: getTimeline(report.id) });
 });
 
 function loadOwnReport(req, res, next) {
@@ -985,6 +1002,7 @@ const REPORT_FIELDS = [
   'verified_at',
   'started_at',
   'completed_at',
+  'escalated_at',
 ];
 
 function enqueueOutbox(event, payload) {
@@ -1147,6 +1165,59 @@ app.post('/internal/sync', (req, res) => {
 
 setTimeout(() => void flushOutbox(), 1500).unref?.();
 setInterval(() => void flushOutbox(), 4000).unref?.();
+
+/* ------------------------- eskalasi otomatis SLA ----------------------- */
+
+// Satu-satunya aturan bisnis yang berjalan tanpa admin: laporan yang masih aktif
+// dan sudah melewati tenggat ditandai sekali (escalated_at), dicatat pada
+// timeline, lalu disinkronkan ke portal pasangan. Idempoten karena hanya baris
+// dengan escalated_at NULL yang diproses, sehingga aman dijalankan di dua API.
+const SLA_SWEEP_MS = Math.max(500, Number(process.env.SLA_SWEEP_MS) || 60_000);
+
+function withSla(row, now = Date.now()) {
+  return { ...row, sla: slaFor(row, now) };
+}
+
+function sweepSlaEscalations() {
+  const now = Date.now();
+  const candidates = db
+    .prepare("SELECT * FROM reports WHERE escalated_at IS NULL AND status IN ('menunggu','diterima','dikerjakan')")
+    .all();
+
+  let escalated = 0;
+  for (const report of candidates) {
+    const sla = slaFor(report, now);
+    if (!sla || sla.state !== 'terlambat') continue;
+
+    const lateMinutes = Math.max(1, Math.round(-sla.remainingMs / 60_000));
+    const at = new Date(now).toISOString();
+    db.prepare('UPDATE reports SET escalated_at = ?, updated_at = ? WHERE id = ?').run(at, at, report.id);
+    addLog({
+      reportId: report.id,
+      actorName: 'Sistem SLA',
+      action: 'Eskalasi otomatis',
+      note: `Tenggat penanganan ${sla.windowHours} jam terlewat ${lateMinutes} menit. Laporan perlu ditindaklanjuti pengurus wilayah.`,
+      at,
+    });
+
+    const updated = getReportById(report.id);
+    log('warn', 'sla.escalated', {
+      reportId: report.id,
+      ticketCode: report.ticket_code,
+      urgency: report.urgency,
+      lateMinutes,
+    });
+    publish(updated, 'report:update');
+    queueReportSync(updated);
+    escalated += 1;
+  }
+
+  if (escalated) log('info', 'sla.sweep', { escalated });
+  return escalated;
+}
+
+setTimeout(() => sweepSlaEscalations(), 2000).unref?.();
+setInterval(() => sweepSlaEscalations(), SLA_SWEEP_MS).unref?.();
 
 /* -------------------------------- 404 API ----------------------------- */
 

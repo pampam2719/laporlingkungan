@@ -12,6 +12,7 @@ import {
   LoadingCard,
   Modal,
   PhotoCompare,
+  SlaBadge,
   Spinner,
   StatCard,
   StatusBadge,
@@ -148,6 +149,7 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
               <div className="detail-badges">
                 <StatusBadge status={report.status} />
                 <UrgencyBadge urgency={report.urgency} />
+                <SlaBadge sla={report.sla} />
                 <span className="tag">{report.category}</span>
               </div>
               <span className="meta-muted">Diperbarui {timeAgo(report.updated_at)}</span>
@@ -175,6 +177,7 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
               </div>
               <div>
                 <span>Riwayat waktu</span>
+                <small>Tenggat SLA: {report.sla?.dueAt ? formatDateTime(report.sla.dueAt) : '—'}</small>
                 <small>Diverifikasi: {report.verified_at ? formatDateTime(report.verified_at) : '—'}</small>
                 <small>Mulai dikerjakan: {report.started_at ? formatDateTime(report.started_at) : '—'}</small>
                 <small>Selesai: {report.completed_at ? formatDateTime(report.completed_at) : '—'}</small>
@@ -568,6 +571,60 @@ export default function AdminDashboard() {
         {error && <Alert tone="error">{error}</Alert>}
         {notice && <Alert tone="success">{notice}</Alert>}
 
+        {data?.sla && (
+          <div className={`panel sla-panel ${data.sla.perluEskalasi > 0 ? 'has-escalation' : ''}`}>
+            <div className="panel-head">
+              <h3>
+                <AlertTriangle size={17} /> SLA &amp; eskalasi
+              </h3>
+              <span className="panel-sub">Darurat 4 jam · Sedang 3 hari · Rendah 7 hari</span>
+            </div>
+
+            <div className="sla-summary">
+              <div className="sla-metric sla-metric-late">
+                <strong>{data.sla.terlambat}</strong>
+                <span>terlambat</span>
+              </div>
+              <div className="sla-metric sla-metric-warn">
+                <strong>{data.sla.mendekati}</strong>
+                <span>mendekati tenggat</span>
+              </div>
+              <div className="sla-metric">
+                <strong>{data.sla.kepatuhan == null ? '—' : `${data.sla.kepatuhan}%`}</strong>
+                <span>selesai tepat waktu</span>
+              </div>
+              <div className="sla-metric">
+                <strong>{data.sla.aktif}</strong>
+                <span>laporan berjalan</span>
+              </div>
+            </div>
+
+            {data.sla.escalations.length > 0 ? (
+              <ul className="sla-list">
+                {data.sla.escalations.map((item) => (
+                  <li key={item.id}>
+                    <span className="ticket-code">{item.ticket_code}</span>
+                    <div>
+                      <strong>{item.title}</strong>
+                      <small>
+                        {item.location_name} · {item.urgency} · {item.technician_name || 'Belum ditugaskan'}
+                      </small>
+                    </div>
+                    <SlaBadge sla={item.sla} compact />
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected(item.id)}>
+                      Tangani <ArrowRight size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="sla-clear">
+                <ShieldCheck size={15} /> Semua laporan yang sedang berjalan masih di dalam tenggat SLA.
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="panel admin-panel">
           <div className="panel-head">
             <h3>
@@ -620,6 +677,7 @@ export default function AdminDashboard() {
                   <div className="admin-tags">
                     <StatusBadge status={report.status} short />
                     <UrgencyBadge urgency={report.urgency} />
+                    <SlaBadge sla={report.sla} compact />
                     <span className={`tech-mini ${report.technician_name ? '' : 'is-empty'}`}>
                       <Wrench size={13} /> {report.technician_name || 'Belum ditugaskan'}
                     </span>

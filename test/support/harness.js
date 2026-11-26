@@ -114,6 +114,8 @@ export async function startPair() {
         PEER_API_URL: `http://127.0.0.1:${peer}`,
         SYNC_TOKEN,
         LOG_LEVEL: 'error',
+        // Penyapu SLA dipercepat agar eskalasi otomatis bisa diuji tanpa menunggu 60 detik.
+        SLA_SWEEP_MS: '800',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

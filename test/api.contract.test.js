@@ -1,6 +1,8 @@
 // Test kontrak API: memastikan bentuk respons, aturan validasi, dan hak akses
 // tetap seperti yang dipakai antarmuka warga/petugas.
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test, { after, before } from 'node:test';
 import { createReport, json, login, pngBlob, startPair, waitFor } from './support/harness.js';
 
@@ -348,4 +350,107 @@ test('admin mengelola akun petugas: tambah, nonaktifkan, dan reset password', as
 
   assert.equal((await passwordLogin('rahasia123')).status, 401, 'password lama harus mati setelah reset');
   assert.equal((await passwordLogin('passwordBaru9')).status, 200, 'password baru harus bisa dipakai login');
+});
+
+test('tenggat SLA per urgensi dan eskalasi otomatis laporan terlambat', async () => {
+  const meta = await fetch(`${pair.warga}/api/meta`).then(json);
+  assert.deepEqual(meta.sla, { Darurat: 4, Sedang: 72, Rendah: 168 });
+
+  const res = await createReport(pair.warga, {
+    title: 'Lampu gang padam sejak seminggu',
+    category: 'Penerangan',
+    urgency: 'Rendah',
+  });
+  assert.equal(res.status, 201);
+  const code = (await res.json()).ticketCode;
+
+  const synced = await waitFor(
+    async () => {
+      const body = await fetch(`${pair.petugas}/api/admin/reports?q=${encodeURIComponent(code)}`, {
+        headers: { cookie: admin.cookie },
+      }).then(json);
+      return body.reports?.find((row) => row.ticket_code === code) || null;
+    },
+    { label: 'laporan uji SLA tersinkron ke portal petugas' }
+  );
+
+  assert.equal(synced.sla.state, 'aman');
+  assert.equal(synced.sla.windowHours, 168);
+  const windowHours = (new Date(synced.sla.dueAt) - new Date(synced.created_at)) / 3_600_000;
+  assert.equal(Math.round(windowHours), 168, 'tenggat Rendah harus 7 hari dari created_at');
+
+  const verified = await fetch(`${pair.petugas}/api/admin/reports/${synced.id}`, {
+    method: 'PATCH',
+    headers: { cookie: admin.cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'diterima' }),
+  });
+  assert.equal(verified.status, 200);
+
+  const technicians = await fetch(`${pair.petugas}/api/admin/technicians`, {
+    headers: { cookie: admin.cookie },
+  }).then(json);
+  const budi = technicians.technicians.find((row) => row.name === 'Budi Santoso');
+  const assigned = await fetch(`${pair.petugas}/api/admin/reports/${synced.id}/assign`, {
+    method: 'POST',
+    headers: { cookie: admin.cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ technicianId: budi.id }),
+  });
+  assert.equal(assigned.status, 200);
+
+  // Tunggu kedua antrean sinkronisasi kosong dulu, supaya mundurnya created_at
+  // tidak ditimpa payload lama (sinkronisasi bersifat last-write-wins).
+  await waitFor(
+    () => {
+      for (const file of ['warga.db', 'petugas.db']) {
+        const conn = new DatabaseSync(path.join(pair.tmpDir, file));
+        const pending = conn.prepare('SELECT COUNT(*) AS n FROM sync_outbox').get().n;
+        conn.close();
+        if (pending > 0) return false;
+      }
+      return true;
+    },
+    { label: 'antrean sinkronisasi kosong' }
+  );
+
+  // Mundurkan waktu dibuat 9 hari: lewat tenggat 7 hari untuk urgensi Rendah.
+  const lateIso = new Date(Date.now() - 9 * 86_400_000).toISOString();
+  for (const file of ['warga.db', 'petugas.db']) {
+    const conn = new DatabaseSync(path.join(pair.tmpDir, file));
+    conn.prepare('UPDATE reports SET created_at = ? WHERE ticket_code = ?').run(lateIso, code);
+    conn.close();
+  }
+
+  const escalated = await waitFor(
+    async () => {
+      const body = await fetch(`${pair.petugas}/api/admin/reports/${synced.id}`, {
+        headers: { cookie: admin.cookie },
+      }).then(json);
+      if (body.report?.sla?.state !== 'terlambat' || !body.report?.escalated_at) return null;
+      return body;
+    },
+    { label: 'eskalasi otomatis laporan terlambat' }
+  );
+
+  assert.ok(escalated.report.sla.remainingMs < 0, 'sisa waktu harus negatif saat terlambat');
+  assert.ok(
+    escalated.timeline.some((item) => item.action === 'Eskalasi otomatis'),
+    'timeline harus mencatat eskalasi otomatis sekali saja'
+  );
+  assert.equal(
+    escalated.timeline.filter((item) => item.action === 'Eskalasi otomatis').length,
+    1,
+    'eskalasi otomatis harus idempoten'
+  );
+
+  const overview = await fetch(`${pair.petugas}/api/admin/reports`, { headers: { cookie: admin.cookie } }).then(json);
+  assert.ok(overview.sla.terlambat >= 1);
+  assert.equal(overview.sla.perluEskalasi, overview.sla.terlambat + overview.sla.mendekati);
+  assert.ok(overview.sla.escalations.some((item) => item.ticket_code === code));
+
+  const mine = await fetch(`${pair.petugas}/api/tech/reports`, { headers: { cookie: teknisi.cookie } }).then(json);
+  const task = mine.reports.find((row) => row.ticket_code === code);
+  assert.ok(task, 'laporan terlambat harus muncul di daftar tugas teknisi');
+  assert.equal(task.sla.state, 'terlambat');
+  assert.ok(mine.sla.perluEskalasi >= 1);
+  assert.equal(typeof mine.sla.kepatuhan, 'number');
 });

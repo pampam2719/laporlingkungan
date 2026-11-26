@@ -76,3 +76,33 @@ export function categoryIconKey(category) {
   if (category === 'Drainase & Kebersihan') return 'water';
   return 'building';
 }
+
+// Label badge SLA. State dihitung server (server/sla.js) agar dashboard admin
+// dan teknisi tidak pernah menampilkan sisa waktu yang berbeda.
+const SLA_META = {
+  aman: { label: 'Aman', short: 'Aman', tone: 'aman' },
+  mendekati: { label: 'Mendekati tenggat', short: 'Mendekati', tone: 'mendekati' },
+  terlambat: { label: 'Terlambat', short: 'Terlambat', tone: 'terlambat' },
+  'selesai-tepat': { label: 'Tepat waktu', short: 'Tepat waktu', tone: 'tepat' },
+  'selesai-terlambat': { label: 'Selesai terlambat', short: 'Telat', tone: 'terlambat' },
+  ditolak: { label: 'Tidak dihitung', short: '—', tone: 'netral' },
+};
+
+export function formatDuration(ms) {
+  const abs = Math.abs(Number(ms) || 0);
+  const minutes = Math.round(abs / 60_000);
+  if (minutes < 60) return `${minutes} menit`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} jam`;
+  return `${Math.round(hours / 24)} hari`;
+}
+
+export function slaMeta(sla) {
+  if (!sla) return { label: '—', short: '—', tone: 'netral' };
+  const base = SLA_META[sla.state] || { label: sla.state, short: sla.state, tone: 'netral' };
+  if (sla.state === 'aman') return { ...base, label: `Sisa ${formatDuration(sla.remainingMs)}` };
+  if (sla.state === 'mendekati') return { ...base, label: `Mendekati tenggat · ${formatDuration(sla.remainingMs)} lagi` };
+  if (sla.state === 'terlambat') return { ...base, label: `Terlambat ${formatDuration(sla.remainingMs)}` };
+  if (sla.state === 'selesai-terlambat') return { ...base, label: `Selesai terlambat ${formatDuration(sla.remainingMs)}` };
+  return base;
+}

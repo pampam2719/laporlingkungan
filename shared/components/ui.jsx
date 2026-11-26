@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Loader, X } from './icons.jsx';
-import { STATUS_META, statusMeta, urgencyMeta } from '../lib/format.js';
+import { Check, Clock, Copy, Loader, X } from './icons.jsx';
+import { STATUS_META, formatDateTime, slaMeta, statusMeta, urgencyMeta } from '../lib/format.js';
 
 export function StatusBadge({ status, short = false }) {
   const meta = statusMeta(status);
@@ -13,6 +13,19 @@ export function UrgencyBadge({ urgency }) {
     <span className={`urgency urgency-${meta.tone}`}>
       <span className="urgency-dot" />
       {meta.label}
+    </span>
+  );
+}
+
+export function SlaBadge({ sla, compact = false }) {
+  if (!sla || sla.state === 'ditolak') return null;
+  const meta = slaMeta(sla);
+  return (
+    <span
+      className={`sla-badge sla-${meta.tone}`}
+      title={sla.dueAt ? `Tenggat penanganan ${formatDateTime(sla.dueAt)} (${sla.windowHours} jam)` : undefined}
+    >
+      <Clock size={12} /> {compact ? meta.short : meta.label}
     </span>
   );
 }

@@ -12,6 +12,7 @@ import {
   LoadingCard,
   Modal,
   PhotoCompare,
+  SlaBadge,
   Spinner,
   StatCard,
   StatusBadge,
@@ -377,6 +378,13 @@ export default function TechDashboard() {
         {error && <Alert tone="error">{error}</Alert>}
         {notice && <Alert tone="success">{notice}</Alert>}
 
+        {data?.sla?.perluEskalasi > 0 && (
+          <Alert tone="error" title={`${data.sla.terlambat} tugas terlambat · ${data.sla.mendekati} mendekati tenggat`}>
+            Dahulukan tugas yang sudah melewati tenggat. Target waktu mengikuti urgensi laporan: Darurat 4 jam, Sedang 3
+            hari, Rendah 7 hari sejak laporan dikirim warga.
+          </Alert>
+        )}
+
         <div className="panel admin-panel">
           <div className="panel-head">
             <h3>
@@ -443,6 +451,7 @@ export default function TechDashboard() {
                   <div className="admin-tags">
                     <StatusBadge status={report.status} short />
                     <UrgencyBadge urgency={report.urgency} />
+                    <SlaBadge sla={report.sla} compact />
                     {report.status === 'selesai' && report.completed_at && (
                       <span className="tech-mini">
                         <Clock size={13} /> {formatDateTime(report.completed_at)}
@@ -539,6 +548,10 @@ export default function TechDashboard() {
               <div>
                 <strong>{stats.completed ?? 0}</strong>
                 <span>perbaikan selesai</span>
+              </div>
+              <div>
+                <strong>{data?.sla?.perluEskalasi ?? 0}</strong>
+                <span>tugas perlu perhatian SLA</span>
               </div>
             </div>
             <p className="meta-muted">

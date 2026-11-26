@@ -67,7 +67,8 @@ const SCHEMA = `
     updated_at TEXT NOT NULL,
     verified_at TEXT,
     started_at TEXT,
-    completed_at TEXT
+    completed_at TEXT,
+    escalated_at TEXT
   );
 
   CREATE TABLE IF NOT EXISTS report_logs (
@@ -126,6 +127,12 @@ function migrate() {
   const columns = db.prepare('PRAGMA table_info(users)').all().map((row) => row.name);
   if (!columns.includes('is_active')) {
     db.exec('ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
+  }
+
+  // Kolom SLA: kapan laporan otomatis dieskalasi karena melewati tenggat.
+  const reportColumns = db.prepare('PRAGMA table_info(reports)').all().map((row) => row.name);
+  if (!reportColumns.includes('escalated_at')) {
+    db.exec('ALTER TABLE reports ADD COLUMN escalated_at TEXT');
   }
 }
 
