@@ -57,6 +57,18 @@ export const api = {
       body: JSON.stringify({ technicianId }),
     }),
 
+  adminUsers: () => request('/api/admin/users'),
+  adminCreateUser: (payload) =>
+    request('/api/admin/users', { method: 'POST', headers: jsonHeaders, body: JSON.stringify(payload) }),
+  adminUpdateUser: (id, payload) =>
+    request(`/api/admin/users/${id}`, { method: 'PATCH', headers: jsonHeaders, body: JSON.stringify(payload) }),
+  adminResetPassword: (id, password) =>
+    request(`/api/admin/users/${id}/reset-password`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ password }),
+    }),
+
   techOverview: () => request('/api/tech/reports'),
   techStart: (id) => request(`/api/tech/reports/${id}/start`, { method: 'POST' }),
   techComplete: (id, formData) => request(`/api/tech/reports/${id}/complete`, { method: 'POST', body: formData }),

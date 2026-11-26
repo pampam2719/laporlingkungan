@@ -42,6 +42,7 @@ const SCHEMA = `
     specialty TEXT,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin', 'teknisi')),
+    is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
   );
 
@@ -114,8 +115,18 @@ export function initDb(filePath) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   db = new DatabaseSync(filePath);
   db.exec(SCHEMA);
+  migrate();
   seed();
   return db;
+}
+
+// Migrasi ringan untuk database lama: CREATE TABLE IF NOT EXISTS tidak menambah
+// kolom baru, jadi kolom yang menyusul ditambahkan di sini secara idempoten.
+function migrate() {
+  const columns = db.prepare('PRAGMA table_info(users)').all().map((row) => row.name);
+  if (!columns.includes('is_active')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
+  }
 }
 
 export { dataDir };

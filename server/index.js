@@ -186,7 +186,7 @@ function currentUser(req) {
   if (!token) return null;
   const row = db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.phone, u.role, u.position, u.specialty, s.expires_at
+      `SELECT u.id, u.name, u.email, u.phone, u.role, u.position, u.specialty, u.is_active, s.expires_at
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`
     )
@@ -194,6 +194,11 @@ function currentUser(req) {
   if (!row) return null;
   if (new Date(row.expires_at).getTime() < Date.now()) {
     db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    return null;
+  }
+  // Akun yang dinonaktifkan admin langsung ditolak, bukan menunggu cookie habis.
+  if (!row.is_active) {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
     return null;
   }
   return {
@@ -399,6 +404,9 @@ app.post('/api/auth/login', (req, res) => {
   if (!user || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: 'Email atau password salah.' });
   }
+  if (!user.is_active) {
+    return res.status(403).json({ error: 'Akun ini sudah dinonaktifkan. Hubungi admin wilayah.' });
+  }
   createSession(res, user.id);
   res.json({ user: publicUser(user) });
 });
@@ -409,8 +417,8 @@ app.post('/api/auth/demo', (req, res) => {
   const user = db
     .prepare(
       role === 'admin'
-        ? "SELECT * FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1"
-        : "SELECT * FROM users WHERE role = 'teknisi' ORDER BY id ASC LIMIT 1"
+        ? "SELECT * FROM users WHERE role = 'admin' AND is_active = 1 ORDER BY id ASC LIMIT 1"
+        : "SELECT * FROM users WHERE role = 'teknisi' AND is_active = 1 ORDER BY id ASC LIMIT 1"
     )
     .get();
   if (!user) return res.status(404).json({ error: 'Akun demo belum tersedia.' });
@@ -449,7 +457,7 @@ adminRouter.get('/technicians', (_req, res) => {
               SUM(CASE WHEN r.status IN ('diterima','dikerjakan') THEN 1 ELSE 0 END) AS active_tasks,
               SUM(CASE WHEN r.status = 'selesai' THEN 1 ELSE 0 END) AS completed_tasks
        FROM users u LEFT JOIN reports r ON r.assigned_to = u.id
-       WHERE u.role = 'teknisi'
+       WHERE u.role = 'teknisi' AND u.is_active = 1
        GROUP BY u.id ORDER BY u.name`
     )
     .all();
@@ -663,6 +671,193 @@ adminRouter.post('/reports/:id/assign', (req, res) => {
   publish(updated);
   queueReportSync(updated);
   res.json({ report: { ...updated } });
+});
+
+/* ------------------------- kelola akun petugas ---------------------- */
+
+// CRUD entitas kedua: admin mengelola akun admin/teknisi tanpa menyentuh
+// database secara manual. Dua pengaman utama: admin tidak bisa mengunci dirinya
+// sendiri, dan akun nonaktif langsung kehilangan seluruh sesinya.
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_PATTERN = /^[0-9+()\-\s]{8,20}$/;
+
+const STAFF_SELECT = `
+  SELECT u.id, u.name, u.email, u.phone, u.position, u.specialty, u.role, u.is_active, u.created_at,
+         SUM(CASE WHEN r.status IN ('diterima','dikerjakan') THEN 1 ELSE 0 END) AS active_tasks,
+         SUM(CASE WHEN r.status = 'selesai' THEN 1 ELSE 0 END) AS completed_tasks
+  FROM users u LEFT JOIN reports r ON r.assigned_to = u.id
+`;
+
+function staffSummary(row, currentUserId) {
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    phone: row.phone,
+    position: row.position,
+    specialty: row.specialty,
+    role: row.role,
+    active: Boolean(row.is_active),
+    created_at: row.created_at,
+    active_tasks: Number(row.active_tasks || 0),
+    completed_tasks: Number(row.completed_tasks || 0),
+    is_self: row.id === currentUserId,
+  };
+}
+
+function revokeSessions(userId, { keepToken = null } = {}) {
+  const result = keepToken
+    ? db.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').run(userId, keepToken)
+    : db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+  return Number(result.changes || 0);
+}
+
+adminRouter.get('/users', (req, res) => {
+  const rows = db.prepare(`${STAFF_SELECT} GROUP BY u.id ORDER BY u.role ASC, u.name ASC`).all();
+  res.json({
+    users: rows.map((row) => staffSummary(row, req.user.id)),
+    summary: {
+      total: rows.length,
+      aktif: rows.filter((row) => row.is_active).length,
+      nonaktif: rows.filter((row) => !row.is_active).length,
+      admin: rows.filter((row) => row.role === 'admin' && row.is_active).length,
+      teknisi: rows.filter((row) => row.role === 'teknisi' && row.is_active).length,
+    },
+  });
+});
+
+adminRouter.post('/users', (req, res) => {
+  const body = req.body || {};
+  const name = String(body.name || '').trim();
+  const email = String(body.email || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  const role = String(body.role || 'teknisi');
+  const phone = String(body.phone || '').trim() || null;
+  const position = String(body.position || '').trim() || null;
+  const specialty = String(body.specialty || '').trim() || null;
+
+  if (name.length < 3) return res.status(400).json({ error: 'Nama lengkap minimal 3 karakter.' });
+  if (!EMAIL_PATTERN.test(email)) return res.status(400).json({ error: 'Format email tidak valid.' });
+  if (!['admin', 'teknisi'].includes(role)) return res.status(400).json({ error: 'Peran akun harus admin atau teknisi.' });
+  if (password.length < 8) return res.status(400).json({ error: 'Password minimal 8 karakter.' });
+  if (phone && !PHONE_PATTERN.test(phone)) return res.status(400).json({ error: 'Nomor telepon tidak valid.' });
+  if (db.prepare('SELECT id FROM users WHERE LOWER(email) = ?').get(email)) {
+    return res.status(409).json({ error: 'Email sudah dipakai akun lain.' });
+  }
+
+  const now = new Date().toISOString();
+  const result = db
+    .prepare(
+      `INSERT INTO users (name, email, phone, position, specialty, password_hash, role, is_active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
+    )
+    .run(name, email, phone, position, specialty, bcrypt.hashSync(password, 10), role, now);
+
+  const created = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(result.lastInsertRowid));
+  log('info', 'staff.created', { id: created.id, role, by: req.user.id });
+  res.status(201).json({ user: staffSummary(created, req.user.id) });
+});
+
+adminRouter.patch('/users/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) return res.status(404).json({ error: 'Akun tidak ditemukan.' });
+
+  const body = req.body || {};
+  const updates = [];
+  const params = [];
+
+  if (body.name !== undefined) {
+    const name = String(body.name).trim();
+    if (name.length < 3) return res.status(400).json({ error: 'Nama lengkap minimal 3 karakter.' });
+    updates.push('name = ?');
+    params.push(name);
+  }
+  if (body.phone !== undefined) {
+    const phone = String(body.phone || '').trim() || null;
+    if (phone && !PHONE_PATTERN.test(phone)) return res.status(400).json({ error: 'Nomor telepon tidak valid.' });
+    updates.push('phone = ?');
+    params.push(phone);
+  }
+  if (body.position !== undefined) {
+    updates.push('position = ?');
+    params.push(String(body.position || '').trim() || null);
+  }
+  if (body.specialty !== undefined) {
+    updates.push('specialty = ?');
+    params.push(String(body.specialty || '').trim() || null);
+  }
+
+  const nextRole = body.role === undefined ? target.role : String(body.role);
+  if (body.role !== undefined) {
+    if (!['admin', 'teknisi'].includes(nextRole)) {
+      return res.status(400).json({ error: 'Peran akun harus admin atau teknisi.' });
+    }
+    if (id === req.user.id && nextRole !== 'admin') {
+      return res.status(400).json({ error: 'Anda tidak bisa menurunkan peran akun sendiri. Minta admin lain melakukannya.' });
+    }
+    updates.push('role = ?');
+    params.push(nextRole);
+  }
+
+  const nextActive = body.isActive === undefined ? Boolean(target.is_active) : Boolean(body.isActive);
+  if (body.isActive !== undefined) {
+    if (id === req.user.id && !nextActive) {
+      return res.status(400).json({ error: 'Anda tidak bisa menonaktifkan akun sendiri.' });
+    }
+    updates.push('is_active = ?');
+    params.push(nextActive ? 1 : 0);
+  }
+
+  // Jangan sampai dashboard petugas kehilangan admin terakhir.
+  const losesAdmin =
+    target.role === 'admin' && Boolean(target.is_active) && (nextRole !== 'admin' || !nextActive);
+  if (losesAdmin) {
+    const others = db
+      .prepare("SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND is_active = 1 AND id <> ?")
+      .get(id).total;
+    if (!others) {
+      return res
+        .status(400)
+        .json({ error: 'Minimal harus ada satu admin aktif. Tambahkan admin lain sebelum menonaktifkan akun ini.' });
+    }
+  }
+
+  if (!updates.length) return res.status(400).json({ error: 'Tidak ada perubahan yang dikirim.' });
+
+  db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params, id);
+
+  // Nonaktif = seluruh sesi user itu dicabut saat ini juga.
+  const revokedSessions = body.isActive !== undefined && !nextActive ? revokeSessions(id) : 0;
+
+  const fresh = db.prepare(`${STAFF_SELECT} WHERE u.id = ? GROUP BY u.id`).get(id);
+  log('info', 'staff.updated', {
+    id,
+    by: req.user.id,
+    role: nextRole,
+    active: nextActive,
+    revokedSessions,
+  });
+  res.json({ user: staffSummary(fresh, req.user.id), revokedSessions });
+});
+
+adminRouter.post('/users/:id/reset-password', (req, res) => {
+  const id = Number(req.params.id);
+  const target = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
+  if (!target) return res.status(404).json({ error: 'Akun tidak ditemukan.' });
+
+  const password = String(req.body?.password || '');
+  if (password.length < 8) return res.status(400).json({ error: 'Password baru minimal 8 karakter.' });
+
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(password, 10), id);
+
+  // Password baru harus dipakai di semua perangkat, jadi sesi lama dicabut.
+  // Sesi admin yang sedang membuka halaman ini dibiarkan agar tidak ikut keluar.
+  const keepToken = id === req.user.id ? parseCookies(req)[SESSION_COOKIE] : null;
+  const revokedSessions = revokeSessions(id, { keepToken });
+
+  log('info', 'staff.password_reset', { id, by: req.user.id, revokedSessions });
+  res.json({ ok: true, revokedSessions });
 });
 
 app.use('/api/admin', adminRouter);

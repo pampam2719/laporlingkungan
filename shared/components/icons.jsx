@@ -208,6 +208,15 @@ export const Refresh = make(
   </>
 );
 
+export const Plus = make(<path d="M12 5v14M5 12h14" />);
+
+export const Key = make(
+  <>
+    <circle cx="8" cy="8" r="4" />
+    <path d="m11 11 9 9M17.5 17.5 15 20" />
+  </>
+);
+
 export const Trash = make(
   <>
     <path d="M4 7h16" />

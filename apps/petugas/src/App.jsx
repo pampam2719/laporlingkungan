@@ -3,6 +3,7 @@ import { useAuth } from '@shared/lib/auth.jsx';
 import StaffLayout from './components/StaffLayout.jsx';
 import Login from './pages/Login.jsx';
 import AdminDashboard from './pages/AdminDashboard.jsx';
+import StaffAccounts from './pages/StaffAccounts.jsx';
 import TechDashboard from './pages/TechDashboard.jsx';
 
 function FullScreenLoader() {
@@ -36,6 +37,14 @@ export default function App() {
           element={
             <ProtectedRoute role="admin">
               <AdminDashboard />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/akun"
+          element={
+            <ProtectedRoute role="admin">
+              <StaffAccounts />
             </ProtectedRoute>
           }
         />

@@ -41,6 +41,11 @@ export default function StaffLayout() {
               <NavLink to={dashboardPath} className="nav-link">
                 Dashboard
               </NavLink>
+              {user.role === 'admin' && (
+                <NavLink to="/akun" className="nav-link">
+                  Kelola Akun
+                </NavLink>
+              )}
               <a href={PUBLIC_HOME_URL} className="nav-link" target="_blank" rel="noreferrer">
                 Portal Warga
               </a>
