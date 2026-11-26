@@ -1,0 +1,63 @@
+const jsonHeaders = { 'Content-Type': 'application/json' };
+
+async function request(path, options = {}) {
+  const res = await fetch(path, { credentials: 'same-origin', ...options });
+  const text = await res.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = {};
+  }
+  if (!res.ok) {
+    const error = new Error(data.error || `Permintaan gagal (${res.status}).`);
+    error.status = res.status;
+    throw error;
+  }
+  return data;
+}
+
+export const api = {
+  stats: () => request('/api/public/stats'),
+  reports: (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value) query.set(key, value);
+    });
+    const suffix = query.toString();
+    return request(`/api/public/reports${suffix ? `?${suffix}` : ''}`);
+  },
+  track: (code) => request(`/api/public/track/${encodeURIComponent(code)}`),
+  createReport: (formData) => request('/api/reports', { method: 'POST', body: formData }),
+
+  me: () => request('/api/auth/me'),
+  login: (email, password) =>
+    request('/api/auth/login', { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ email, password }) }),
+  demoLogin: (role) =>
+    request('/api/auth/demo', { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ role }) }),
+  logout: () => request('/api/auth/logout', { method: 'POST' }),
+
+  adminOverview: (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value) query.set(key, value);
+    });
+    const suffix = query.toString();
+    return request(`/api/admin/reports${suffix ? `?${suffix}` : ''}`);
+  },
+  adminTechnicians: () => request('/api/admin/technicians'),
+  adminReport: (id) => request(`/api/admin/reports/${id}`),
+  adminPatchReport: (id, payload) =>
+    request(`/api/admin/reports/${id}`, { method: 'PATCH', headers: jsonHeaders, body: JSON.stringify(payload) }),
+  adminDeleteReport: (id) => request(`/api/admin/reports/${id}`, { method: 'DELETE' }),
+  adminAssign: (id, technicianId) =>
+    request(`/api/admin/reports/${id}/assign`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ technicianId }),
+    }),
+
+  techOverview: () => request('/api/tech/reports'),
+  techStart: (id) => request(`/api/tech/reports/${id}/start`, { method: 'POST' }),
+  techComplete: (id, formData) => request(`/api/tech/reports/${id}/complete`, { method: 'POST', body: formData }),
+};

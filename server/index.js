@@ -1,0 +1,975 @@
+import express from 'express';
+import multer from 'multer';
+import bcrypt from 'bcryptjs';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  CATEGORIES,
+  URGENCIES,
+  STATUS,
+  STATUS_KEYS,
+  addLog,
+  db,
+  getReportByCode,
+  getReportById,
+  getTimeline,
+  initDb,
+  nextTicketCode,
+  publicStats,
+} from './db.js';
+import { log } from './log.js';
+import { metrics } from './metrics.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// UPLOAD_DIR dipakai test agar unggahan tidak mengotori folder server/uploads.
+const uploadDir = process.env.UPLOAD_DIR
+  ? path.resolve(process.env.UPLOAD_DIR)
+  : path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadDir, { recursive: true });
+
+// Dua API dengan database masing-masing. Portal warga memakai warga.db di 8788,
+// portal petugas memakai petugas.db di 8787. Keduanya bertukar data lewat
+// endpoint /internal/sync (lihat bagian sinkronisasi di bawah).
+const roleArg = String(process.argv[2] || process.env.APP_ROLE || 'warga').toLowerCase();
+const ROLE = roleArg === 'petugas' ? 'petugas' : 'warga';
+const DEFAULT_PORTS = { warga: 8788, petugas: 8787 };
+const PORT = Number(process.env.PORT || DEFAULT_PORTS[ROLE]);
+const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', `${ROLE}.db`);
+const PEER_URL =
+  process.env.PEER_API_URL || (ROLE === 'warga' ? 'http://127.0.0.1:8787' : 'http://127.0.0.1:8788');
+const SYNC_TOKEN = process.env.SYNC_TOKEN || 'laporlingkungan-internal';
+
+initDb(DB_FILE);
+
+const app = express();
+const SESSION_COOKIE = 'll_session';
+const SESSION_DAYS = 7;
+
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true }));
+
+// Satu baris log terstruktur + satu sampel metrik untuk setiap permintaan.
+app.use((req, res, next) => {
+  const startedAt = process.hrtime.bigint();
+  res.on('finish', () => {
+    const ms = Number(process.hrtime.bigint() - startedAt) / 1e6;
+    const pathname = req.originalUrl.split('?')[0];
+    metrics.recordRequest({ path: pathname, status: res.statusCode, ms });
+    const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
+    log(level, 'request', {
+      method: req.method,
+      path: pathname,
+      status: res.statusCode,
+      ms: Math.round(ms),
+    });
+  });
+  next();
+});
+
+app.use('/uploads', express.static(uploadDir, { maxAge: '1d' }));
+
+/* ------------------------------- uploads ------------------------------ */
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadDir),
+  filename: (_req, file, cb) => {
+    const ext = (path.extname(file.originalname) || '.jpg').toLowerCase().slice(0, 6);
+    cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 6 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (!file.mimetype.startsWith('image/')) {
+      cb(new Error('File bukti harus berupa gambar (JPG, PNG, atau WEBP).'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+function uploadPhoto(req, res, next) {
+  upload.single('photo')(req, res, (err) => {
+    if (!err) return next();
+    const message =
+      err.code === 'LIMIT_FILE_SIZE' ? 'Ukuran foto maksimal 6 MB.' : err.message || 'Gagal mengunggah foto.';
+    return res.status(400).json({ error: message });
+  });
+}
+
+/* -------------------------------- realtime ---------------------------- */
+
+const clients = new Set();
+
+function broadcast(type, payload) {
+  const frame = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const res of clients) {
+    try {
+      res.write(frame);
+    } catch {
+      clients.delete(res);
+    }
+  }
+}
+
+function publish(report, type = 'report:update') {
+  const fresh = report?.id ? getReportById(report.id) : null;
+  broadcast(type, {
+    ticketCode: fresh?.ticket_code ?? null,
+    status: fresh?.status ?? null,
+    reportId: fresh?.id ?? null,
+    at: new Date().toISOString(),
+  });
+}
+
+// Beri tahu klien (feed warga & dashboard) bahwa sebuah tiket sudah dihapus.
+function publishDeleted(ticketCode) {
+  broadcast('report:update', {
+    ticketCode,
+    status: null,
+    reportId: null,
+    deleted: true,
+    at: new Date().toISOString(),
+  });
+}
+
+app.get('/api/events', (req, res) => {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  res.write('retry: 3000\n\n');
+  res.write(`event: ready\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`);
+  clients.add(res);
+  req.on('close', () => {
+    clients.delete(res);
+  });
+});
+
+const heartbeat = setInterval(() => {
+  for (const res of clients) {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clients.delete(res);
+    }
+  }
+}, 25_000);
+heartbeat.unref?.();
+
+/* --------------------------------- auth ------------------------------- */
+
+function parseCookies(req) {
+  const header = req.headers.cookie || '';
+  return Object.fromEntries(
+    header
+      .split(';')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const idx = part.indexOf('=');
+        if (idx === -1) return [part, ''];
+        return [part.slice(0, idx), decodeURIComponent(part.slice(idx + 1))];
+      })
+  );
+}
+
+function currentUser(req) {
+  const token = parseCookies(req)[SESSION_COOKIE];
+  if (!token) return null;
+  const row = db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.phone, u.role, u.position, u.specialty, s.expires_at
+       FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token = ?`
+    )
+    .get(token);
+  if (!row) return null;
+  if (new Date(row.expires_at).getTime() < Date.now()) {
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    return null;
+  }
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    phone: row.phone,
+    role: row.role,
+    position: row.position,
+    specialty: row.specialty,
+  };
+}
+
+function requireAuth(req, res, next) {
+  const user = currentUser(req);
+  if (!user) return res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
+  req.user = user;
+  return next();
+}
+
+function requireRole(role) {
+  return (req, res, next) => {
+    if (!req.user) return res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
+    if (req.user.role !== role) return res.status(403).json({ error: 'Anda tidak memiliki akses ke halaman ini.' });
+    return next();
+  };
+}
+
+function createSession(res, userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const created = new Date();
+  const expires = new Date(created.getTime() + SESSION_DAYS * 86_400_000);
+  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
+    token,
+    userId,
+    created.toISOString(),
+    expires.toISOString()
+  );
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_DAYS * 86_400_000,
+  });
+}
+
+function publicUser(user) {
+  if (!user) return null;
+  const { password_hash, ...rest } = user;
+  return rest;
+}
+
+/* ------------------------------ meta & public ------------------------- */
+
+app.get('/api/health', (_req, res) => res.json({ ok: true }));
+
+// Ringkasan kesehatan layanan: trafik, error rate, latensi, dan antrean sync.
+// Hanya tersedia di API portal petugas dan wajib login sebagai admin, supaya
+// angka operasional tidak bisa dibaca bebas dari portal warga.
+if (ROLE === 'petugas') {
+app.get('/api/metrics', requireAuth, requireRole('admin'), (_req, res) => {
+  const outbox = db
+    .prepare('SELECT COUNT(*) AS total, COALESCE(SUM(attempts), 0) AS attempts FROM sync_outbox')
+    .get();
+  const pending = db
+    .prepare('SELECT last_error FROM sync_outbox WHERE last_error IS NOT NULL ORDER BY id DESC LIMIT 1')
+    .get();
+  res.json(
+    metrics.snapshot({
+      service: { role: ROLE, database: path.basename(DB_FILE) },
+      sync: { queueDepth: outbox.total, pendingAttempts: outbox.attempts, queueLastError: pending?.last_error ?? null },
+      sseClients: clients.size,
+      reports: publicStats().total,
+    })
+  );
+});
+}
+
+app.get('/api/meta', (_req, res) => {
+  res.json({
+    categories: CATEGORIES,
+    urgencies: URGENCIES,
+    statuses: STATUS_KEYS.map((key) => ({ key, ...STATUS[key] })),
+  });
+});
+
+app.get('/api/public/stats', (_req, res) => {
+  res.json(publicStats());
+});
+
+app.get('/api/public/reports', (req, res) => {
+  const { status, category } = req.query;
+  const limit = Math.min(Number(req.query.limit) || 12, 50);
+  const where = [];
+  const params = [];
+  if (status && STATUS_KEYS.includes(status)) {
+    where.push('r.status = ?');
+    params.push(status);
+  }
+  if (category && CATEGORIES.includes(category)) {
+    where.push('r.category = ?');
+    params.push(category);
+  }
+  const rows = db
+    .prepare(
+      `SELECT r.id, r.ticket_code, r.reporter_name, r.title, r.description, r.category,
+              r.location_name, r.location_detail, r.urgency, r.status, r.rejection_reason,
+              r.photo_before, r.photo_after, r.technician_note, r.created_at, r.updated_at,
+              r.completed_at, u.name AS technician_name
+       FROM reports r LEFT JOIN users u ON u.id = r.assigned_to
+       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+       ORDER BY datetime(r.created_at) DESC
+       LIMIT ?`
+    )
+    .all(...params, limit);
+  res.json({ reports: rows.map((row) => ({ ...row })), stats: publicStats() });
+});
+
+app.get('/api/public/track/:code', (req, res) => {
+  const report = getReportByCode(req.params.code);
+  if (!report) {
+    return res.status(404).json({ error: 'Kode tiket tidak ditemukan. Periksa kembali kode laporan Anda.' });
+  }
+  res.json({ report: { ...report }, timeline: getTimeline(report.id) });
+});
+
+// Tolak lebih dulu sebelum multer menulis file, agar API petugas tidak
+// menyimpan unggahan yang tidak dipakai.
+function wargaOnly(_req, res, next) {
+  if (ROLE === 'warga') return next();
+  return res.status(404).json({ error: 'Laporan baru hanya diterima di Portal Warga.' });
+}
+
+app.post('/api/reports', wargaOnly, uploadPhoto, (req, res) => {
+  const body = req.body || {};
+  const title = String(body.title || '').trim();
+  const category = String(body.category || '').trim();
+  const locationName = String(body.locationName || '').trim();
+  const locationDetail = String(body.locationDetail || '').trim();
+  const urgency = String(body.urgency || '').trim();
+  const description = String(body.description || '').trim();
+  const reporterName = String(body.reporterName || '').trim() || 'Warga Anonim';
+  const reporterPhone = String(body.reporterPhone || '').trim() || null;
+
+  if (title.length < 5) return res.status(400).json({ error: 'Judul kerusakan minimal 5 karakter.' });
+  if (!CATEGORIES.includes(category)) return res.status(400).json({ error: 'Kategori fasilitas tidak valid.' });
+  if (!URGENCIES.includes(urgency)) return res.status(400).json({ error: 'Tingkat urgensi tidak valid.' });
+  if (locationName.length < 4) return res.status(400).json({ error: 'Detail lokasi wajib diisi (nama jalan/blok/gedung).' });
+  if (!req.file) return res.status(400).json({ error: 'Foto bukti kerusakan wajib diunggah.' });
+  if (reporterPhone && !/^[0-9+()\-\s]{8,20}$/.test(reporterPhone)) {
+    return res.status(400).json({ error: 'Nomor kontak/WhatsApp tidak valid.' });
+  }
+
+  const now = new Date().toISOString();
+  const ticketCode = nextTicketCode();
+  const photoPath = `/uploads/${req.file.filename}`;
+
+  const result = db
+    .prepare(
+      `INSERT INTO reports (ticket_code, reporter_name, reporter_phone, title, description, category,
+        location_name, location_detail, urgency, status, photo_before, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'menunggu', ?, ?, ?)`
+    )
+    .run(
+      ticketCode,
+      reporterName,
+      reporterPhone,
+      title,
+      description || null,
+      category,
+      locationName,
+      locationDetail || null,
+      urgency,
+      photoPath,
+      now,
+      now
+    );
+
+  const reportId = Number(result.lastInsertRowid);
+  addLog({
+    reportId,
+    actorName: reporterName,
+    action: 'Laporan dibuat',
+    note: `Laporan diterima sistem dengan kode tiket ${ticketCode}.`,
+    to: 'menunggu',
+  });
+
+  const report = getReportById(reportId);
+  publish(report, 'report:new');
+  queueReportSync(report);
+  res.status(201).json({ ticketCode, report: { ...report } });
+});
+
+/* ------------------------------ auth routes --------------------------- */
+
+// Login staf hanya ada di API portal petugas.
+if (ROLE === 'petugas') {
+app.post('/api/auth/login', (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  if (!email || !password) return res.status(400).json({ error: 'Email dan password wajib diisi.' });
+  const user = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(email);
+  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+    return res.status(401).json({ error: 'Email atau password salah.' });
+  }
+  createSession(res, user.id);
+  res.json({ user: publicUser(user) });
+});
+
+app.post('/api/auth/demo', (req, res) => {
+  const role = String(req.body?.role || '');
+  if (role !== 'admin' && role !== 'teknisi') return res.status(400).json({ error: 'Role demo tidak dikenal.' });
+  const user = db
+    .prepare(
+      role === 'admin'
+        ? "SELECT * FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1"
+        : "SELECT * FROM users WHERE role = 'teknisi' ORDER BY id ASC LIMIT 1"
+    )
+    .get();
+  if (!user) return res.status(404).json({ error: 'Akun demo belum tersedia.' });
+  createSession(res, user.id);
+  res.json({ user: publicUser(user) });
+});
+}
+
+app.post('/api/auth/logout', (req, res) => {
+  const token = parseCookies(req)[SESSION_COOKIE];
+  if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  res.clearCookie(SESSION_COOKIE, { path: '/' });
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const user = currentUser(req);
+  res.json({ user });
+});
+
+/* ------------------------------ admin routes -------------------------- */
+
+// Dashboard admin & teknisi tidak tersedia di API portal warga.
+app.use(['/api/admin', '/api/tech'], (_req, res, next) => {
+  if (ROLE === 'petugas') return next();
+  return res.status(404).json({ error: 'Endpoint ini hanya tersedia di Portal Petugas.' });
+});
+
+const adminRouter = express.Router();
+adminRouter.use(requireAuth, requireRole('admin'));
+
+adminRouter.get('/technicians', (_req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.name, u.phone, u.specialty, u.position,
+              SUM(CASE WHEN r.status IN ('diterima','dikerjakan') THEN 1 ELSE 0 END) AS active_tasks,
+              SUM(CASE WHEN r.status = 'selesai' THEN 1 ELSE 0 END) AS completed_tasks
+       FROM users u LEFT JOIN reports r ON r.assigned_to = u.id
+       WHERE u.role = 'teknisi'
+       GROUP BY u.id ORDER BY u.name`
+    )
+    .all();
+  res.json({ technicians: rows.map((row) => ({ ...row, active_tasks: row.active_tasks || 0, completed_tasks: row.completed_tasks || 0 })) });
+});
+
+adminRouter.get('/reports', (req, res) => {
+  const { status, category, urgency, q, technicianId } = req.query;
+  const where = [];
+  const params = [];
+  if (status && STATUS_KEYS.includes(status)) {
+    where.push('r.status = ?');
+    params.push(status);
+  }
+  if (category && CATEGORIES.includes(category)) {
+    where.push('r.category = ?');
+    params.push(category);
+  }
+  if (urgency && URGENCIES.includes(urgency)) {
+    where.push('r.urgency = ?');
+    params.push(urgency);
+  }
+  if (technicianId && Number.isFinite(Number(technicianId))) {
+    where.push('r.assigned_to = ?');
+    params.push(Number(technicianId));
+  }
+  if (q && String(q).trim()) {
+    where.push('(r.title LIKE ? OR r.ticket_code LIKE ? OR r.location_name LIKE ? OR r.reporter_name LIKE ?)');
+    const term = `%${String(q).trim()}%`;
+    params.push(term, term, term, term);
+  }
+  const rows = db
+    .prepare(
+      `SELECT r.*, u.name AS technician_name
+       FROM reports r LEFT JOIN users u ON u.id = r.assigned_to
+       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+       ORDER BY datetime(r.created_at) DESC`
+    )
+    .all(...params);
+
+  const byCategory = db
+    .prepare('SELECT category, COUNT(*) AS total FROM reports GROUP BY category')
+    .all()
+    .map((row) => ({ ...row }));
+
+  res.json({
+    reports: rows.map((row) => ({ ...row })),
+    stats: publicStats(),
+    byCategory,
+    statuses: STATUS_KEYS.map((key) => ({ key, ...STATUS[key] })),
+  });
+});
+
+adminRouter.get('/reports/:id', (req, res) => {
+  const report = getReportById(Number(req.params.id));
+  if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+  res.json({ report: { ...report }, timeline: getTimeline(report.id) });
+});
+
+// Hapus permanen, khusus admin. Dipakai agar kriteria CRUD "Delete" terpenuhi
+// secara literal: baris laporan, timeline, dan foto unggahannya ikut dibuang.
+adminRouter.delete('/reports/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const report = getReportById(id);
+  if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+
+  // Buang perubahan yang masih mengantre untuk tiket ini, supaya portal
+  // pasangan tidak menghidupkan kembali laporan yang sudah dihapus.
+  for (const row of db.prepare('SELECT id, payload FROM sync_outbox').all()) {
+    try {
+      if (JSON.parse(row.payload)?.report?.ticket_code === report.ticket_code) {
+        db.prepare('DELETE FROM sync_outbox WHERE id = ?').run(row.id);
+      }
+    } catch {
+      // Payload rusak dilewati; flushOutbox tetap menanganinya sendiri.
+    }
+  }
+
+  db.prepare('DELETE FROM report_logs WHERE report_id = ?').run(id);
+  db.prepare('DELETE FROM reports WHERE id = ?').run(id);
+
+  // Foto seed adalah aset demo bersama; yang dihapus hanya unggahan warga/teknisi.
+  for (const photo of [report.photo_before, report.photo_after]) {
+    if (!photo || !photo.startsWith('/uploads/') || photo.startsWith('/uploads/seed/')) continue;
+    try {
+      fs.rmSync(path.join(uploadDir, path.basename(photo)), { force: true });
+    } catch (error) {
+      log('error', 'upload.delete_failed', { photo, error: String(error?.message || error) });
+    }
+  }
+
+  publishDeleted(report.ticket_code);
+  enqueueOutbox('report:deleted', { ticket_code: report.ticket_code });
+  res.json({ ok: true, ticketCode: report.ticket_code });
+});
+
+adminRouter.patch('/reports/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const report = getReportById(id);
+  if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+
+  const { urgency, status, rejectionReason } = req.body || {};
+  const now = new Date().toISOString();
+  const updates = [];
+  const params = [];
+  let statusFrom = null;
+  let statusTo = null;
+  let logAction = null;
+  let logNote = null;
+
+  if (urgency !== undefined) {
+    if (!URGENCIES.includes(urgency)) return res.status(400).json({ error: 'Tingkat urgensi tidak valid.' });
+    if (urgency !== report.urgency) {
+      updates.push('urgency = ?');
+      params.push(urgency);
+      if (!logAction) {
+        logAction = 'Urgensi diperbarui';
+        logNote = `Tingkat urgensi diubah dari ${report.urgency} menjadi ${urgency}.`;
+      }
+    }
+  }
+
+  if (status !== undefined) {
+    if (!STATUS_KEYS.includes(status)) return res.status(400).json({ error: 'Status tidak valid.' });
+    if (status === report.status) return res.status(400).json({ error: 'Status laporan sudah sama.' });
+    if (status === 'ditolak') {
+      const reason = String(rejectionReason || '').trim();
+      if (reason.length < 10) {
+        return res.status(400).json({ error: 'Alasan penolakan wajib diisi minimal 10 karakter.' });
+      }
+      updates.push('rejection_reason = ?');
+      params.push(reason);
+      logAction = 'Laporan ditolak';
+      logNote = reason;
+    } else if (status === 'diterima') {
+      if (report.status !== 'menunggu') {
+        return res.status(400).json({ error: 'Hanya laporan yang menunggu verifikasi yang bisa diterima.' });
+      }
+      if (!report.assigned_to) {
+        // verification without assignment is allowed; the admin can assign afterwards
+      }
+      updates.push('verified_at = ?');
+      params.push(now);
+      logAction = 'Laporan diverifikasi';
+      logNote = 'Laporan dinyatakan valid oleh pengurus wilayah.';
+    } else if (status === 'menunggu') {
+      if (report.status !== 'ditolak') return res.status(400).json({ error: 'Laporan hanya bisa dibuka kembali dari status ditolak.' });
+      updates.push('rejection_reason = NULL', 'verified_at = NULL');
+      logAction = 'Laporan dibuka kembali';
+      logNote = 'Laporan dikembalikan ke antrean verifikasi.';
+    } else {
+      return res.status(400).json({ error: 'Perubahan status ini tidak diizinkan dari dashboard pengurus.' });
+    }
+    updates.push('status = ?');
+    params.push(status);
+    statusFrom = report.status;
+    statusTo = status;
+  }
+
+  if (!updates.length) return res.status(400).json({ error: 'Tidak ada perubahan yang dikirim.' });
+
+  updates.push('updated_at = ?');
+  params.push(now);
+  params.push(id);
+  db.prepare(`UPDATE reports SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+
+  if (statusTo) {
+    addLog({
+      reportId: id,
+      actorId: req.user.id,
+      actorName: req.user.name,
+      action: logAction,
+      note: logNote,
+      from: statusFrom,
+      to: statusTo,
+    });
+  } else if (logAction) {
+    addLog({ reportId: id, actorId: req.user.id, actorName: req.user.name, action: logAction, note: logNote });
+  }
+
+  const updated = getReportById(id);
+  publish(updated);
+  queueReportSync(updated);
+  res.json({ report: { ...updated } });
+});
+
+adminRouter.post('/reports/:id/assign', (req, res) => {
+  const id = Number(req.params.id);
+  const report = getReportById(id);
+  if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+  if (report.status === 'menunggu') {
+    return res.status(400).json({ error: 'Verifikasi laporan terlebih dahulu sebelum menugaskan teknisi.' });
+  }
+  if (report.status === 'selesai' || report.status === 'ditolak') {
+    return res.status(400).json({ error: 'Laporan yang sudah selesai atau ditolak tidak bisa ditugaskan.' });
+  }
+  const technicianId = Number(req.body?.technicianId);
+  const technician = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'teknisi'").get(technicianId);
+  if (!technician) return res.status(400).json({ error: 'Teknisi tidak ditemukan.' });
+
+  db.prepare('UPDATE reports SET assigned_to = ?, updated_at = ? WHERE id = ?').run(technician.id, new Date().toISOString(), id);
+  addLog({
+    reportId: id,
+    actorId: req.user.id,
+    actorName: req.user.name,
+    action: 'Teknisi ditugaskan',
+    note: `${technician.name} ditugaskan untuk menangani laporan ini.`,
+  });
+
+  const updated = getReportById(id);
+  publish(updated);
+  queueReportSync(updated);
+  res.json({ report: { ...updated } });
+});
+
+app.use('/api/admin', adminRouter);
+
+/* ---------------------------- technician routes ----------------------- */
+
+const techRouter = express.Router();
+techRouter.use(requireAuth, requireRole('teknisi'));
+
+techRouter.get('/reports', (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT r.*, u.name AS technician_name
+       FROM reports r JOIN users u ON u.id = r.assigned_to
+       WHERE r.assigned_to = ?
+       ORDER BY CASE r.status WHEN 'dikerjakan' THEN 0 WHEN 'diterima' THEN 1 WHEN 'selesai' THEN 2 ELSE 3 END,
+                datetime(r.created_at) DESC`
+    )
+    .all(req.user.id);
+  const reports = rows.map((row) => ({ ...row }));
+  res.json({
+    reports,
+    stats: {
+      assigned: reports.length,
+      active: reports.filter((r) => r.status === 'dikerjakan').length,
+      queued: reports.filter((r) => r.status === 'diterima').length,
+      completed: reports.filter((r) => r.status === 'selesai').length,
+    },
+  });
+});
+
+techRouter.get('/reports/:id', (req, res) => {
+  const report = getReportById(Number(req.params.id));
+  if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+  if (report.assigned_to !== req.user.id) return res.status(403).json({ error: 'Laporan ini bukan tugas Anda.' });
+  res.json({ report: { ...report }, timeline: getTimeline(report.id) });
+});
+
+function loadOwnReport(req, res, next) {
+  const report = getReportById(Number(req.params.id));
+  if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+  if (report.assigned_to !== req.user.id) return res.status(403).json({ error: 'Laporan ini bukan tugas Anda.' });
+  req.report = report;
+  return next();
+}
+
+techRouter.post('/reports/:id/start', loadOwnReport, (req, res) => {
+  const report = req.report;
+  if (report.status !== 'diterima') {
+    return res.status(400).json({ error: 'Hanya tugas berstatus Diterima yang bisa dimulai.' });
+  }
+  const now = new Date().toISOString();
+  db.prepare("UPDATE reports SET status = 'dikerjakan', started_at = ?, updated_at = ? WHERE id = ?").run(now, now, report.id);
+  addLog({
+    reportId: report.id,
+    actorId: req.user.id,
+    actorName: req.user.name,
+    action: 'Pengerjaan dimulai',
+    note: 'Teknisi tiba di lokasi dan mulai melakukan perbaikan.',
+    from: 'diterima',
+    to: 'dikerjakan',
+  });
+  const updated = getReportById(report.id);
+  publish(updated);
+  queueReportSync(updated);
+  res.json({ report: { ...updated } });
+});
+
+techRouter.post('/reports/:id/complete', loadOwnReport, uploadPhoto, (req, res) => {
+  const report = req.report;
+  if (!['dikerjakan', 'diterima'].includes(report.status)) {
+    return res.status(400).json({ error: 'Laporan ini tidak sedang dalam pengerjaan.' });
+  }
+  if (!req.file) return res.status(400).json({ error: 'Foto bukti setelah perbaikan wajib diunggah.' });
+  const note = String(req.body?.note || '').trim();
+  if (note.length < 5) return res.status(400).json({ error: 'Catatan tindakan perbaikan minimal 5 karakter.' });
+
+  const now = new Date().toISOString();
+  const photoAfter = `/uploads/${req.file.filename}`;
+  db.prepare(
+    `UPDATE reports SET status = 'selesai', photo_after = ?, technician_note = ?, completed_at = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(photoAfter, note, now, now, report.id);
+
+  addLog({
+    reportId: report.id,
+    actorId: req.user.id,
+    actorName: req.user.name,
+    action: 'Perbaikan selesai',
+    note,
+    from: report.status,
+    to: 'selesai',
+  });
+
+  const updated = getReportById(report.id);
+  publish(updated);
+  queueReportSync(updated);
+  res.json({ report: { ...updated } });
+});
+
+app.use('/api/tech', techRouter);
+
+/* -------------------------- sinkronisasi dua DB ------------------------ */
+
+// Database warga dan petugas terpisah, tetapi setiap perubahan dikirim ke
+// portal pasangan lewat outbox agar kedua web tetap menampilkan data yang sama.
+const REPORT_FIELDS = [
+  'ticket_code',
+  'reporter_name',
+  'reporter_phone',
+  'title',
+  'description',
+  'category',
+  'location_name',
+  'location_detail',
+  'urgency',
+  'status',
+  'rejection_reason',
+  'assigned_to',
+  'photo_before',
+  'photo_after',
+  'technician_note',
+  'created_at',
+  'updated_at',
+  'verified_at',
+  'started_at',
+  'completed_at',
+];
+
+function enqueueOutbox(event, payload) {
+  db.prepare('INSERT INTO sync_outbox (event, payload, created_at) VALUES (?, ?, ?)').run(
+    event,
+    JSON.stringify(payload),
+    new Date().toISOString()
+  );
+  void flushOutbox();
+}
+
+let syncing = false;
+
+async function flushOutbox() {
+  if (syncing) return;
+  syncing = true;
+  try {
+    for (;;) {
+      const row = db.prepare('SELECT * FROM sync_outbox ORDER BY id ASC LIMIT 1').get();
+      if (!row) break;
+      try {
+        const response = await fetch(`${PEER_URL}/internal/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-sync-token': SYNC_TOKEN },
+          body: JSON.stringify({ event: row.event, payload: JSON.parse(row.payload) }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) {
+          if (response.status >= 500) {
+            throw new Error(`Portal pasangan sedang bermasalah (HTTP ${response.status}).`);
+          }
+          // 4xx = payload memang tidak valid; jangan biarkan satu event
+          // menahan seluruh antrean sinkronisasi berikutnya.
+          const detail = await response.text();
+          metrics.markSyncRejected(detail);
+          log('warn', 'sync.rejected', {
+            event: row.event,
+            outboxId: row.id,
+            status: response.status,
+            detail: detail.slice(0, 200),
+          });
+        }
+        db.prepare('DELETE FROM sync_outbox WHERE id = ?').run(row.id);
+        metrics.markSyncSent();
+        log('debug', 'sync.sent', { event: row.event, outboxId: row.id });
+      } catch (error) {
+        const message = String(error?.message || error).slice(0, 200);
+        db.prepare('UPDATE sync_outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?').run(
+          message,
+          row.id
+        );
+        metrics.markSyncFailure(message);
+        log('warn', 'sync.retry', { event: row.event, outboxId: row.id, error: message });
+        break; // dicoba lagi pada interval berikutnya
+      }
+    }
+  } finally {
+    syncing = false;
+  }
+}
+
+// Kirim salinan laporan + timeline ke database portal pasangan.
+function queueReportSync(report) {
+  if (!report?.ticket_code) return;
+  enqueueOutbox(ROLE === 'petugas' ? 'report:changed' : 'report:created', {
+    report: Object.fromEntries(REPORT_FIELDS.map((field) => [field, report[field] ?? null])),
+    timeline: getTimeline(report.id).map((log) => ({
+      actor_id: log.actor_id,
+      actor_name: log.actor_name,
+      action: log.action,
+      note: log.note,
+      status_from: log.status_from,
+      status_to: log.status_to,
+      created_at: log.created_at,
+    })),
+  });
+}
+
+// Terapkan laporan dari portal pasangan (upsert berdasarkan kode tiket).
+function applyRemoteReport({ report, timeline = [] }) {
+  if (!report?.ticket_code) throw new Error('Payload laporan tanpa kode tiket.');
+
+  const assignedTo =
+    report.assigned_to && db.prepare('SELECT id FROM users WHERE id = ?').get(report.assigned_to)
+      ? report.assigned_to
+      : null;
+  const values = REPORT_FIELDS.map((field) =>
+    field === 'assigned_to' ? assignedTo : report[field] ?? null
+  );
+
+  const existing = db.prepare('SELECT id FROM reports WHERE ticket_code = ?').get(report.ticket_code);
+  let reportId;
+  if (existing) {
+    const assignments = REPORT_FIELDS.map((field) => `${field} = ?`).join(', ');
+    db.prepare(`UPDATE reports SET ${assignments} WHERE id = ?`).run(...values, existing.id);
+    reportId = existing.id;
+  } else {
+    const result = db
+      .prepare(
+        `INSERT INTO reports (${REPORT_FIELDS.join(', ')}) VALUES (${REPORT_FIELDS.map(() => '?').join(', ')})`
+      )
+      .run(...values);
+    reportId = Number(result.lastInsertRowid);
+  }
+
+  // Timeline ditulis ulang agar hasil sinkronisasi selalu idempoten.
+  db.prepare('DELETE FROM report_logs WHERE report_id = ?').run(reportId);
+  const insertLog = db.prepare(
+    `INSERT INTO report_logs (report_id, actor_id, actor_name, action, note, status_from, status_to, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  for (const log of timeline) {
+    insertLog.run(
+      reportId,
+      log.actor_id ?? null,
+      log.actor_name || 'Sistem',
+      log.action || 'Pembaruan',
+      log.note ?? null,
+      log.status_from ?? null,
+      log.status_to ?? null,
+      log.created_at || new Date().toISOString()
+    );
+  }
+
+  return reportId;
+}
+
+// Hapus laporan yang sudah dihapus di portal pasangan (idempoten).
+function applyRemoteDelete({ ticket_code: ticketCode }) {
+  const code = String(ticketCode || '').trim();
+  if (!code) throw new Error('Payload hapus tanpa kode tiket.');
+  const existing = db.prepare('SELECT id FROM reports WHERE ticket_code = ?').get(code);
+  if (existing) {
+    db.prepare('DELETE FROM report_logs WHERE report_id = ?').run(existing.id);
+    db.prepare('DELETE FROM reports WHERE id = ?').run(existing.id);
+  }
+  return code;
+}
+
+app.post('/internal/sync', (req, res) => {
+  if (req.headers['x-sync-token'] !== SYNC_TOKEN) {
+    return res.status(403).json({ error: 'Token sinkronisasi tidak valid.' });
+  }
+  const { event, payload } = req.body || {};
+  if (!['report:created', 'report:changed', 'report:deleted'].includes(event)) {
+    return res.status(400).json({ error: 'Event sinkronisasi tidak dikenal.' });
+  }
+  try {
+    if (event === 'report:deleted') {
+      publishDeleted(applyRemoteDelete(payload || {}));
+      return res.json({ ok: true });
+    }
+    const reportId = applyRemoteReport(payload || {});
+    publish(getReportById(reportId), 'report:update');
+    return res.json({ ok: true });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+});
+
+setTimeout(() => void flushOutbox(), 1500).unref?.();
+setInterval(() => void flushOutbox(), 4000).unref?.();
+
+/* -------------------------------- 404 API ----------------------------- */
+
+// Server ini hanya menyediakan API + file unggahan. Dua web dijalankan
+// terpisah oleh server/portal.js (warga: 8080, petugas: 8081).
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Endpoint tidak ditemukan.' }));
+
+app.use((err, _req, res, _next) => {
+  log('error', 'server.error', { message: String(err?.message || err), stack: err?.stack });
+  res.status(500).json({ error: 'Terjadi kesalahan pada server.' });
+});
+
+app.listen(PORT, () => {
+  log('info', 'api.start', {
+    role: ROLE,
+    port: PORT,
+    database: path.basename(DB_FILE),
+    peer: PEER_URL,
+    uploads: uploadDir,
+  });
+});

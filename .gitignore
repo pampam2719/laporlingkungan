@@ -1,0 +1,25 @@
+node_modules/
+dist/
+.tmp/
+
+# runtime logs
+*.log
+
+# database & uploads (data runtime, bukan kode)
+data/
+uploads/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# local env / secrets
+.env
+.env.*
+!.env.example
+
+# OS junk
+.DS_Store
+Thumbs.db
