@@ -26,6 +26,7 @@ import {
   Search,
   ShieldCheck,
   Ticket,
+  User,
   Water,
   Wrench,
 } from '@shared/components/icons.jsx';
@@ -73,6 +74,11 @@ function ReportCard({ report }) {
         </p>
         <div className="report-foot">
           <UrgencyBadge urgency={report.urgency} />
+          {report.support_count > 0 && (
+            <span className="tech-chip support-chip">
+              <User size={14} /> {report.support_count} juga mengalami
+            </span>
+          )}
           {report.technician_name ? (
             <span className="tech-chip">
               <Wrench size={14} /> {report.technician_name}

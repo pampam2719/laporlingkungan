@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '@shared/api.js';
-import { CATEGORIES, URGENCIES } from '@shared/lib/format.js';
-import { Alert, CopyButton, Field } from '@shared/components/ui.jsx';
+import { CATEGORIES, URGENCIES, timeAgo } from '@shared/lib/format.js';
+import { Alert, CopyButton, Field, StatusBadge } from '@shared/components/ui.jsx';
 import {
   AlertTriangle,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   CheckCircle,
   Clock,
   MapPin,
+  Search,
   ShieldCheck,
   Upload,
   User,
@@ -41,6 +42,10 @@ export default function ReportNew() {
   const [serverError, setServerError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
+  const [candidates, setCandidates] = useState([]);
+  const [supported, setSupported] = useState({});
+  const [supporting, setSupporting] = useState('');
+  const [supportError, setSupportError] = useState('');
   const fileRef = useRef(null);
   const topRef = useRef(null);
 
@@ -57,6 +62,47 @@ export default function ReportNew() {
     setPhotoPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [photo]);
+
+  // Cari laporan serupa saat warga mengetik. Diberi jeda agar tidak memanggil
+  // API pada setiap ketikan, dan dibatalkan bila formulir berubah lagi.
+  useEffect(() => {
+    const title = form.title.trim();
+    if (title.length < 5) {
+      setCandidates([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await api.similarReports({
+          title,
+          category: form.category,
+          locationName: form.locationName,
+          locationDetail: form.locationDetail,
+        });
+        if (!cancelled) setCandidates(data.candidates || []);
+      } catch {
+        if (!cancelled) setCandidates([]);
+      }
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [form.title, form.category, form.locationName, form.locationDetail]);
+
+  async function support(candidate) {
+    setSupportError('');
+    setSupporting(candidate.ticket_code);
+    try {
+      const data = await api.supportReport(candidate.ticket_code, { reporterName: form.reporterName });
+      setSupported((prev) => ({ ...prev, [candidate.ticket_code]: data.supportCount }));
+    } catch (err) {
+      setSupportError(err.message);
+    } finally {
+      setSupporting('');
+    }
+  }
 
   function update(field, value) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -242,6 +288,78 @@ export default function ReportNew() {
               />
             </Field>
           </section>
+
+          {candidates.length > 0 && (
+            <section className="form-card duplicate-card">
+              <div className="form-card-head">
+                <span className="duplicate-step">
+                  <Search size={17} />
+                </span>
+                <div>
+                  <h2>Mungkin sudah dilaporkan</h2>
+                  <p>
+                    Warga lain mungkin sudah melaporkan kerusakan yang sama. Dukung laporan yang ada agar pengurus
+                    melihat berapa banyak warga terdampak — atau tetap kirim laporan baru bila lokasinya berbeda.
+                  </p>
+                </div>
+              </div>
+
+              {supportError && <Alert tone="error">{supportError}</Alert>}
+
+              <ul className="duplicate-list">
+                {candidates.map((candidate) => {
+                  const count = supported[candidate.ticket_code] ?? candidate.support_count ?? 0;
+                  const isSupported = supported[candidate.ticket_code] !== undefined;
+                  return (
+                    <li key={candidate.id} className="duplicate-item">
+                      <div className="duplicate-main">
+                        <div className="duplicate-top">
+                          <span className="ticket-code">{candidate.ticket_code}</span>
+                          <StatusBadge status={candidate.status} short />
+                          <span className="duplicate-score">Kemiripan {Math.round(candidate.score * 100)}%</span>
+                        </div>
+                        <strong>{candidate.title}</strong>
+                        <small className="duplicate-meta">
+                          <MapPin size={13} /> {candidate.location_name} · {timeAgo(candidate.created_at)}
+                        </small>
+                        <div className="duplicate-reasons">
+                          {candidate.reasons.map((reason) => (
+                            <span key={reason} className="tag">
+                              {reason}
+                            </span>
+                          ))}
+                          <span className="support-count">
+                            <User size={13} /> {count} warga juga mengalami
+                          </span>
+                        </div>
+                      </div>
+                      <div className="duplicate-actions">
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isSupported ? 'btn-ghost' : 'btn-emerald'}`}
+                          disabled={isSupported || supporting === candidate.ticket_code}
+                          onClick={() => support(candidate)}
+                        >
+                          {isSupported ? <CheckCircle size={15} /> : <User size={15} />}
+                          {supporting === candidate.ticket_code
+                            ? 'Mencatat…'
+                            : isSupported
+                              ? 'Dukungan tercatat'
+                              : 'Saya juga mengalami'}
+                        </button>
+                        <Link
+                          className="btn btn-ghost btn-sm"
+                          to={`/lacak?ticket=${encodeURIComponent(candidate.ticket_code)}`}
+                        >
+                          Lihat <ArrowRight size={14} />
+                        </Link>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
 
           <section className="form-card">
             <div className="form-card-head">

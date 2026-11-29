@@ -57,11 +57,17 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
   const [rejectMode, setRejectMode] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [deleteMode, setDeleteMode] = useState(false);
+  const [duplicates, setDuplicates] = useState([]);
+  const [mergeTarget, setMergeTarget] = useState(null);
 
   const load = useCallback(async () => {
     try {
-      const response = await api.adminReport(reportId);
+      const [response, similar] = await Promise.all([
+        api.adminReport(reportId),
+        api.adminReportDuplicates(reportId),
+      ]);
       setData(response);
+      setDuplicates(similar.candidates || []);
       setUrgency(response.report.urgency);
       setTechnicianId(response.report.assigned_to ? String(response.report.assigned_to) : '');
       setError('');
@@ -151,6 +157,9 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
                 <UrgencyBadge urgency={report.urgency} />
                 <SlaBadge sla={report.sla} />
                 <span className="tag">{report.category}</span>
+                <span className="tag">
+                  <User size={13} /> {report.support_count || 0} dukungan
+                </span>
               </div>
               <span className="meta-muted">Diperbarui {timeAgo(report.updated_at)}</span>
             </div>
@@ -203,6 +212,84 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
                 </div>
               </div>
             )}
+
+            <div className="dup-panel">
+              <div className="dup-panel-head">
+                <h4>
+                  <User size={15} /> Laporan serupa &amp; dukungan
+                </h4>
+                <span className="support-pill">
+                  <User size={13} /> {report.support_count || 0} warga juga mengalami
+                </span>
+              </div>
+              {report.merged_into ? (
+                <p className="meta-muted">
+                  Laporan ini sudah digabungkan ke <strong>{report.merged_into}</strong>.
+                </p>
+              ) : duplicates.length === 0 ? (
+                <p className="meta-muted">Tidak ada laporan lain yang mirip dengan tiket ini.</p>
+              ) : (
+                <>
+                  <p className="meta-muted">
+                    Pilih laporan yang melaporkan kerusakan sama untuk digabungkan ke tiket ini. Dukungan warga ikut
+                    dialihkan.
+                  </p>
+                  <ul className="dup-list">
+                    {duplicates.map((candidate) => (
+                      <li key={candidate.id}>
+                        <div className="dup-main">
+                          <div className="dup-top">
+                            <span className="ticket-code">{candidate.ticket_code}</span>
+                            <StatusBadge status={candidate.status} short />
+                            <span className="dup-score">Kemiripan {Math.round(candidate.score * 100)}%</span>
+                          </div>
+                          <strong>{candidate.title}</strong>
+                          <small>
+                            <MapPin size={12} /> {candidate.location_name} · {candidate.support_count || 0} dukungan ·{' '}
+                            {timeAgo(candidate.created_at)}
+                          </small>
+                        </div>
+                        {mergeTarget === candidate.id ? (
+                          <div className="dup-confirm">
+                            <span>
+                              Gabungkan <strong>{candidate.ticket_code}</strong> ke {report.ticket_code}?
+                            </span>
+                            <div className="action-row">
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                disabled={Boolean(busy)}
+                                onClick={() =>
+                                  run(
+                                    'merge',
+                                    () => api.adminMergeReport(report.id, candidate.id),
+                                    `${candidate.ticket_code} digabungkan ke ${report.ticket_code}.`
+                                  )
+                                }
+                              >
+                                {busy === 'merge' ? <Spinner size={15} /> : <ArrowRight size={15} />} Ya, Gabungkan
+                              </button>
+                              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMergeTarget(null)}>
+                                Batal
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={Boolean(busy) || Boolean(report.merged_into)}
+                            onClick={() => setMergeTarget(candidate.id)}
+                          >
+                            Gabungkan <ArrowRight size={14} />
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
 
             <div className="action-grid">
               {report.status === 'menunggu' && (
@@ -671,6 +758,9 @@ export default function AdminDashboard() {
                         <MapPin size={13} /> {report.location_name}
                       </span>
                       <span>{report.category}</span>
+                      <span>
+                        <User size={13} /> {report.support_count || 0} dukungan
+                      </span>
                       <span>Pelapor: {report.reporter_name}</span>
                     </div>
                   </div>

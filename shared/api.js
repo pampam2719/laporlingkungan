@@ -28,6 +28,20 @@ export const api = {
     return request(`/api/public/reports${suffix ? `?${suffix}` : ''}`);
   },
   track: (code) => request(`/api/public/track/${encodeURIComponent(code)}`),
+  similarReports: (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value) query.set(key, value);
+    });
+    const suffix = query.toString();
+    return request(`/api/public/reports/similar${suffix ? `?${suffix}` : ''}`);
+  },
+  supportReport: (code, payload = {}) =>
+    request(`/api/public/reports/${encodeURIComponent(code)}/support`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify(payload),
+    }),
   createReport: (formData) => request('/api/reports', { method: 'POST', body: formData }),
 
   me: () => request('/api/auth/me'),
@@ -50,6 +64,13 @@ export const api = {
   adminPatchReport: (id, payload) =>
     request(`/api/admin/reports/${id}`, { method: 'PATCH', headers: jsonHeaders, body: JSON.stringify(payload) }),
   adminDeleteReport: (id) => request(`/api/admin/reports/${id}`, { method: 'DELETE' }),
+  adminReportDuplicates: (id) => request(`/api/admin/reports/${id}/duplicates`),
+  adminMergeReport: (id, duplicateId) =>
+    request(`/api/admin/reports/${id}/merge`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ duplicateId }),
+    }),
   adminAssign: (id, technicianId) =>
     request(`/api/admin/reports/${id}/assign`, {
       method: 'POST',

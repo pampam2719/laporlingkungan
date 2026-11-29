@@ -63,6 +63,9 @@ export default function Track() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+  const [supportCount, setSupportCount] = useState(null);
+  const [supportBusy, setSupportBusy] = useState(false);
+  const [supportError, setSupportError] = useState('');
 
   const fetchTicket = useCallback(async (code, silent = false) => {
     if (!code) return;
@@ -73,6 +76,7 @@ export default function Track() {
     try {
       const response = await api.track(code);
       setData(response);
+      setSupportCount(response.report.support_count ?? 0);
       setError('');
     } catch (err) {
       if (!silent) {
@@ -107,6 +111,20 @@ export default function Track() {
       [ticketParam, fetchTicket]
     )
   );
+
+  async function addSupport() {
+    if (!data?.report) return;
+    setSupportBusy(true);
+    setSupportError('');
+    try {
+      const response = await api.supportReport(data.report.ticket_code);
+      setSupportCount(response.supportCount);
+    } catch (err) {
+      setSupportError(err.message);
+    } finally {
+      setSupportBusy(false);
+    }
+  }
 
   function onSubmit(event) {
     event.preventDefault();
@@ -207,6 +225,35 @@ export default function Track() {
                   </span>
                   <span className="tag">Dibuat {timeAgo(report.created_at)}</span>
                 </div>
+
+                {report.merged_into && (
+                  <div className="merge-note">
+                    <AlertTriangle size={18} />
+                    <div>
+                      <strong>Laporan ini sudah digabungkan</strong>
+                      <p>
+                        Dukungan warga dialihkan ke{' '}
+                        <Link to={`/lacak?ticket=${encodeURIComponent(report.merged_into)}`}>{report.merged_into}</Link>.
+                        Lacak tiket utama untuk melihat progres perbaikan.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="support-box">
+                  <div>
+                    <strong>
+                      <User size={15} /> {supportCount ?? 0} warga juga mengalami
+                    </strong>
+                    <small>Dukungan membantu pengurus memprioritaskan perbaikan yang paling dibutuhkan.</small>
+                  </div>
+                  {!report.merged_into && report.status !== 'ditolak' && (
+                    <button type="button" className="btn btn-emerald btn-sm" disabled={supportBusy} onClick={addSupport}>
+                      {supportBusy ? <Spinner size={15} /> : <CheckCircle size={15} />} Saya juga mengalami
+                    </button>
+                  )}
+                </div>
+                {supportError && <Alert tone="error">{supportError}</Alert>}
 
                 <div className="track-info">
                   <div>

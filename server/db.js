@@ -68,7 +68,8 @@ const SCHEMA = `
     verified_at TEXT,
     started_at TEXT,
     completed_at TEXT,
-    escalated_at TEXT
+    escalated_at TEXT,
+    merged_into TEXT
   );
 
   CREATE TABLE IF NOT EXISTS report_logs (
@@ -80,6 +81,17 @@ const SCHEMA = `
     note TEXT,
     status_from TEXT,
     status_to TEXT,
+    created_at TEXT NOT NULL
+  );
+
+  -- Dukungan "saya juga mengalami". Disimpan sebagai baris terpisah dengan
+  -- support_id unik agar bisa disinkronkan antardatabase secara idempoten
+  -- (menghitung baris, bukan menambah angka yang rawan tertimpa).
+  CREATE TABLE IF NOT EXISTS report_supports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    support_id TEXT NOT NULL UNIQUE,
+    report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    reporter_name TEXT,
     created_at TEXT NOT NULL
   );
 
@@ -99,6 +111,7 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_reports_category ON reports(category);
   CREATE INDEX IF NOT EXISTS idx_reports_assigned ON reports(assigned_to);
   CREATE INDEX IF NOT EXISTS idx_logs_report ON report_logs(report_id);
+  CREATE INDEX IF NOT EXISTS idx_supports_report ON report_supports(report_id);
 
   -- Antrean sinkronisasi ke database portal pasangan (warga <-> petugas).
   CREATE TABLE IF NOT EXISTS sync_outbox (
@@ -134,6 +147,11 @@ function migrate() {
   if (!reportColumns.includes('escalated_at')) {
     db.exec('ALTER TABLE reports ADD COLUMN escalated_at TEXT');
   }
+
+  // Kode tiket laporan utama bila laporan ini digabungkan sebagai duplikat.
+  if (!reportColumns.includes('merged_into')) {
+    db.exec('ALTER TABLE reports ADD COLUMN merged_into TEXT');
+  }
 }
 
 export { dataDir };
@@ -160,7 +178,8 @@ export function addLog({ reportId, actorId = null, actorName, action, note = nul
 export function getReportById(id) {
   return db
     .prepare(
-      `SELECT r.*, u.name AS technician_name, u.phone AS technician_phone, u.specialty AS technician_specialty
+      `SELECT r.*, u.name AS technician_name, u.phone AS technician_phone, u.specialty AS technician_specialty,
+              (SELECT COUNT(*) FROM report_supports s WHERE s.report_id = r.id) AS support_count
        FROM reports r LEFT JOIN users u ON u.id = r.assigned_to
        WHERE r.id = ?`
     )
@@ -172,7 +191,8 @@ export function getReportByCode(code) {
   const withHash = normalized.startsWith('#') ? normalized : `#${normalized}`;
   return db
     .prepare(
-      `SELECT r.*, u.name AS technician_name, u.phone AS technician_phone, u.specialty AS technician_specialty
+      `SELECT r.*, u.name AS technician_name, u.phone AS technician_phone, u.specialty AS technician_specialty,
+              (SELECT COUNT(*) FROM report_supports s WHERE s.report_id = r.id) AS support_count
        FROM reports r LEFT JOIN users u ON u.id = r.assigned_to
        WHERE UPPER(r.ticket_code) = UPPER(?)`
     )
@@ -218,6 +238,9 @@ function seed() {
     insert.run('Budi Santoso', 'budi@laporlingkungan.id', '0813-4455-6677', 'Teknisi Lapangan', 'Penerangan & Kelistrikan', passwordHash, 'teknisi', now);
     insert.run('Agus Prasetyo', 'agus@laporlingkungan.id', '0857-8899-1122', 'Teknisi Lapangan', 'Jalan, Drainase & Bangunan', passwordHash, 'teknisi', now);
   }
+
+  // Dukungan demo tetap diisi walau laporan sudah ada (database lama).
+  seedSupports();
 
   const reportCount = db.prepare('SELECT COUNT(*) AS total FROM reports').get().total;
   if (reportCount > 0) return;
@@ -442,4 +465,34 @@ function seed() {
   db.prepare(
     'INSERT INTO counters (year, last_seq) VALUES (2026, 5) ON CONFLICT(year) DO UPDATE SET last_seq = 5'
   ).run();
+
+  seedSupports();
+}
+
+// Dukungan awal supaya counter "saya juga mengalami" langsung punya isi saat
+// demo. Idempoten: hanya diisi bila tabel dukungan masih kosong.
+function seedSupports() {
+  const existing = db.prepare('SELECT COUNT(*) AS total FROM report_supports').get().total;
+  if (existing > 0) return;
+
+  const rows = [
+    ['seed-support-001', '#LPR-2026-001', 'Ibu Ratna', 'Warga RT 03'],
+    ['seed-support-002', '#LPR-2026-002', 'Pak Hendra', 'Warga RW 07'],
+    ['seed-support-003', '#LPR-2026-002', 'Joko', 'Pengendara motor'],
+    ['seed-support-004', '#LPR-2026-002', 'Bu Sri', 'Pemilik warung'],
+    ['seed-support-005', '#LPR-2026-002', 'Dimas', 'Karang Taruna'],
+    ['seed-support-006', '#LPR-2026-003', 'Bu Yuni', 'Warga RT 04'],
+    ['seed-support-007', '#LPR-2026-003', 'Pak RT 04', 'Pengurus RT'],
+    ['seed-support-008', '#LPR-2026-003', 'Rina', 'Warga Gang Anggrek'],
+    ['seed-support-009', '#LPR-2026-004', 'Dimas', 'Karang Taruna'],
+  ];
+
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO report_supports (support_id, report_id, reporter_name, created_at) VALUES (?, ?, ?, ?)'
+  );
+  for (const [supportId, ticketCode, name, note] of rows) {
+    const report = db.prepare('SELECT id, created_at FROM reports WHERE ticket_code = ?').get(ticketCode);
+    if (!report) continue;
+    insert.run(supportId, report.id, `${name}${note ? ` (${note})` : ''}`, report.created_at);
+  }
 }

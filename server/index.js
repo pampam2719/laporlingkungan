@@ -22,6 +22,7 @@ import {
 import { log } from './log.js';
 import { metrics } from './metrics.js';
 import { SLA_HOURS, slaFor, summarizeSla } from './sla.js';
+import { findDuplicates } from './duplicates.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // UPLOAD_DIR dipakai test agar unggahan tidak mengotori folder server/uploads.
@@ -309,7 +310,8 @@ app.get('/api/public/reports', (req, res) => {
       `SELECT r.id, r.ticket_code, r.reporter_name, r.title, r.description, r.category,
               r.location_name, r.location_detail, r.urgency, r.status, r.rejection_reason,
               r.photo_before, r.photo_after, r.technician_note, r.created_at, r.updated_at,
-              r.completed_at, u.name AS technician_name
+              r.completed_at, u.name AS technician_name,
+              (SELECT COUNT(*) FROM report_supports s WHERE s.report_id = r.id) AS support_count
        FROM reports r LEFT JOIN users u ON u.id = r.assigned_to
        ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
        ORDER BY datetime(r.created_at) DESC
@@ -317,6 +319,36 @@ app.get('/api/public/reports', (req, res) => {
     )
     .all(...params, limit);
   res.json({ reports: rows.map((row) => ({ ...row })), stats: publicStats() });
+});
+
+// Kandidat serupa untuk formulir warga. Hanya membaca data yang sudah ada,
+// sehingga warga bisa memilih mendukung laporan lama sebelum mengirim tiket baru.
+app.get('/api/public/reports/similar', (req, res) => {
+  const draft = {
+    title: String(req.query.title || '').trim(),
+    category: String(req.query.category || '').trim(),
+    locationName: String(req.query.locationName || '').trim(),
+    locationDetail: String(req.query.locationDetail || '').trim(),
+    ticket_code: String(req.query.exclude || '').trim() || null,
+  };
+  if (draft.title.length < 5) return res.json({ candidates: [] });
+
+  const rows = db
+    .prepare(
+      `SELECT r.id, r.ticket_code, r.title, r.category, r.location_name, r.location_detail,
+              r.urgency, r.status, r.created_at,
+              (SELECT COUNT(*) FROM report_supports s WHERE s.report_id = r.id) AS support_count
+       FROM reports r
+       WHERE r.status <> 'ditolak' AND r.merged_into IS NULL
+       ORDER BY datetime(r.created_at) DESC
+       LIMIT 200`
+    )
+    .all();
+
+  // Ratakan hasil skor ke bentuk laporan agar UI tidak perlu membongkar nested.
+  res.json({
+    candidates: findDuplicates(draft, rows).map(({ report, score, reasons }) => ({ ...report, score, reasons })),
+  });
 });
 
 app.get('/api/public/track/:code', (req, res) => {
@@ -392,6 +424,35 @@ app.post('/api/reports', wargaOnly, uploadPhoto, (req, res) => {
   publish(report, 'report:new');
   queueReportSync(report);
   res.status(201).json({ ticketCode, report: { ...report } });
+});
+
+// "Saya juga mengalami": warga menambah dukungan pada laporan yang sudah ada.
+// Disimpan sebagai baris ber-support_id unik agar sinkronisasi antardatabase
+// idempoten; dukungan yang telat datang tetap mengikuti laporan yang sudah digabung.
+app.post('/api/public/reports/:code/support', wargaOnly, (req, res) => {
+  const report = getReportByCode(req.params.code);
+  if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
+  if (report.merged_into) {
+    return res.status(400).json({ error: `Laporan ini sudah digabungkan ke ${report.merged_into}.` });
+  }
+  if (report.status === 'ditolak') {
+    return res.status(400).json({ error: 'Laporan yang ditolak tidak bisa didukung.' });
+  }
+
+  const reporterName = String(req.body?.reporterName || '').trim().slice(0, 80) || null;
+  const support = {
+    support_id: crypto.randomUUID(),
+    reporter_name: reporterName,
+    created_at: new Date().toISOString(),
+  };
+  db.prepare(
+    'INSERT INTO report_supports (support_id, report_id, reporter_name, created_at) VALUES (?, ?, ?, ?)'
+  ).run(support.support_id, report.id, support.reporter_name, support.created_at);
+
+  enqueueOutbox('support:added', { ticket_code: report.ticket_code, support });
+  const fresh = getReportById(report.id);
+  publish(fresh, 'report:update');
+  res.status(201).json({ ok: true, ticketCode: report.ticket_code, supportCount: fresh.support_count, support });
 });
 
 /* ------------------------------ auth routes --------------------------- */
@@ -494,7 +555,8 @@ adminRouter.get('/reports', (req, res) => {
   const now = Date.now();
   const rows = db
     .prepare(
-      `SELECT r.*, u.name AS technician_name
+      `SELECT r.*, u.name AS technician_name,
+              (SELECT COUNT(*) FROM report_supports s WHERE s.report_id = r.id) AS support_count
        FROM reports r LEFT JOIN users u ON u.id = r.assigned_to
        ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
        ORDER BY datetime(r.created_at) DESC`
@@ -686,6 +748,108 @@ adminRouter.post('/reports/:id/assign', (req, res) => {
   publish(updated);
   queueReportSync(updated);
   res.json({ report: { ...updated } });
+});
+
+/* ---------------------- duplikat & dukungan warga ------------------- */
+
+// Kandidat yang bisa digabungkan ke tiket ini (dipakai panel detail admin).
+adminRouter.get('/reports/:id/duplicates', (req, res) => {
+  const report = getReportById(Number(req.params.id));
+  if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+
+  const rows = db
+    .prepare(
+      `SELECT r.id, r.ticket_code, r.title, r.category, r.location_name, r.location_detail,
+              r.urgency, r.status, r.created_at, r.merged_into,
+              (SELECT COUNT(*) FROM report_supports s WHERE s.report_id = r.id) AS support_count
+       FROM reports r
+       WHERE r.id <> ? AND r.status <> 'ditolak' AND r.merged_into IS NULL`
+    )
+    .all(report.id);
+
+  res.json({
+    candidates: findDuplicates(report, rows, { limit: 5 }).map(({ report: row, score, reasons }) => ({
+      ...row,
+      score,
+      reasons,
+    })),
+  });
+});
+
+// Gabungkan laporan duplikat ke laporan utama. Dukungan warga ikut pindah,
+// tiket duplikat ditutup sebagai "ditolak" dengan tautan ke tiket utama, dan
+// kedua portal menerima perubahan yang sama.
+adminRouter.post('/reports/:id/merge', (req, res) => {
+  const target = getReportById(Number(req.params.id));
+  if (!target) return res.status(404).json({ error: 'Laporan utama tidak ditemukan.' });
+
+  const duplicate = getReportById(Number(req.body?.duplicateId));
+  if (!duplicate) return res.status(400).json({ error: 'Laporan duplikat tidak ditemukan.' });
+  if (duplicate.id === target.id) {
+    return res.status(400).json({ error: 'Laporan tidak bisa digabungkan ke dirinya sendiri.' });
+  }
+  if (target.merged_into) {
+    return res.status(400).json({ error: `Laporan ini sudah digabungkan ke ${target.merged_into}.` });
+  }
+  if (duplicate.merged_into) {
+    return res.status(400).json({ error: `${duplicate.ticket_code} sudah digabungkan ke ${duplicate.merged_into}.` });
+  }
+  if (target.status === 'ditolak') {
+    return res.status(400).json({ error: 'Laporan yang ditolak tidak bisa menjadi laporan utama.' });
+  }
+  if (duplicate.status === 'selesai') {
+    return res.status(400).json({ error: 'Laporan yang sudah selesai tidak bisa digabungkan.' });
+  }
+
+  const now = new Date().toISOString();
+  const movedSupports = db
+    .prepare('SELECT COUNT(*) AS total FROM report_supports WHERE report_id = ?')
+    .get(duplicate.id).total;
+
+  // Pindahkan dukungan ke laporan utama. UPDATE OR IGNORE menjaga bila ada baris
+  // yang sudah tercatat di laporan utama (support_id unik), lalu sisanya dibuang.
+  db.prepare('UPDATE OR IGNORE report_supports SET report_id = ? WHERE report_id = ?').run(target.id, duplicate.id);
+  db.prepare('DELETE FROM report_supports WHERE report_id = ?').run(duplicate.id);
+
+  const reason = `Laporan ini digabungkan ke ${target.ticket_code} karena melaporkan kerusakan yang sama. ${movedSupports} dukungan warga dialihkan ke laporan utama.`;
+  db.prepare(
+    "UPDATE reports SET status = 'ditolak', merged_into = ?, rejection_reason = ?, updated_at = ? WHERE id = ?"
+  ).run(target.ticket_code, reason, now, duplicate.id);
+
+  addLog({
+    reportId: target.id,
+    actorId: req.user.id,
+    actorName: req.user.name,
+    action: 'Laporan digabungkan',
+    note: `${duplicate.ticket_code} (${duplicate.reporter_name}) digabungkan ke tiket ini. ${movedSupports} dukungan dialihkan.`,
+    at: now,
+  });
+  addLog({
+    reportId: duplicate.id,
+    actorId: req.user.id,
+    actorName: req.user.name,
+    action: 'Laporan digabungkan',
+    note: `Laporan digabungkan ke ${target.ticket_code} oleh ${req.user.name}.`,
+    from: duplicate.status,
+    to: 'ditolak',
+    at: now,
+  });
+
+  const freshTarget = getReportById(target.id);
+  const freshDuplicate = getReportById(duplicate.id);
+  publish(freshTarget);
+  publish(freshDuplicate);
+  queueReportSync(freshDuplicate);
+  queueReportSync(freshTarget);
+  // Kabari portal pasangan agar dukungan di sana ikut pindah, tanpa bergantung
+  // pada urutan sinkronisasi laporan.
+  enqueueOutbox('report:merged', { duplicate: freshDuplicate.ticket_code, target: freshTarget.ticket_code });
+
+  res.json({
+    report: withSla(freshTarget),
+    merged: { ...freshDuplicate, sla: slaFor(freshDuplicate) },
+    movedSupports,
+  });
 });
 
 /* ------------------------- kelola akun petugas ---------------------- */
@@ -1003,6 +1167,7 @@ const REPORT_FIELDS = [
   'started_at',
   'completed_at',
   'escalated_at',
+  'merged_into',
 ];
 
 function enqueueOutbox(event, payload) {
@@ -1130,6 +1295,39 @@ function applyRemoteReport({ report, timeline = [] }) {
   return reportId;
 }
 
+// Dukungan warga dari portal pasangan. Bila laporan sudah digabungkan, dukungan
+// yang telat datang langsung ditempel ke laporan utama.
+function applyRemoteSupport({ ticket_code: ticketCode, support } = {}) {
+  if (!ticketCode || !support?.support_id) throw new Error('Payload dukungan tidak lengkap.');
+  const report = getReportByCode(ticketCode);
+  if (!report) throw new Error(`Laporan ${ticketCode} belum ada saat dukungan diterima.`);
+  const destination = report.merged_into ? getReportByCode(report.merged_into) : report;
+  const target = destination || report;
+
+  db.prepare(
+    'INSERT OR IGNORE INTO report_supports (support_id, report_id, reporter_name, created_at) VALUES (?, ?, ?, ?)'
+  ).run(support.support_id, target.id, support.reporter_name ?? null, support.created_at || new Date().toISOString());
+
+  publish(getReportById(target.id), 'report:update');
+  return target.id;
+}
+
+// Pindahkan dukungan saat laporan digabungkan di portal pasangan (idempoten).
+function applyRemoteMerge({ duplicate, target } = {}) {
+  const source = getReportByCode(duplicate);
+  const destination = getReportByCode(target);
+  if (!source || !destination) throw new Error('Laporan untuk penggabungan tidak ditemukan.');
+
+  db.prepare('UPDATE OR IGNORE report_supports SET report_id = ? WHERE report_id = ?').run(
+    destination.id,
+    source.id
+  );
+  db.prepare('DELETE FROM report_supports WHERE report_id = ?').run(source.id);
+
+  publish(getReportById(destination.id), 'report:update');
+  return destination.id;
+}
+
 // Hapus laporan yang sudah dihapus di portal pasangan (idempoten).
 function applyRemoteDelete({ ticket_code: ticketCode }) {
   const code = String(ticketCode || '').trim();
@@ -1147,10 +1345,18 @@ app.post('/internal/sync', (req, res) => {
     return res.status(403).json({ error: 'Token sinkronisasi tidak valid.' });
   }
   const { event, payload } = req.body || {};
-  if (!['report:created', 'report:changed', 'report:deleted'].includes(event)) {
+  if (!['report:created', 'report:changed', 'report:deleted', 'support:added', 'report:merged'].includes(event)) {
     return res.status(400).json({ error: 'Event sinkronisasi tidak dikenal.' });
   }
   try {
+    if (event === 'support:added') {
+      applyRemoteSupport(payload || {});
+      return res.json({ ok: true });
+    }
+    if (event === 'report:merged') {
+      applyRemoteMerge(payload || {});
+      return res.json({ ok: true });
+    }
     if (event === 'report:deleted') {
       publishDeleted(applyRemoteDelete(payload || {}));
       return res.json({ ok: true });

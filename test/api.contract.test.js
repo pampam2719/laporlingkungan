@@ -454,3 +454,187 @@ test('tenggat SLA per urgensi dan eskalasi otomatis laporan terlambat', async ()
   assert.ok(mine.sla.perluEskalasi >= 1);
   assert.equal(typeof mine.sla.kepatuhan, 'number');
 });
+
+test('deteksi laporan serupa, dukungan warga, dan penggabungan oleh admin', async () => {
+  const callAdmin = (path, options = {}) =>
+    fetch(`${pair.petugas}${path}`, {
+      ...options,
+      headers: { cookie: admin.cookie, 'Content-Type': 'application/json', ...(options.headers || {}) },
+    });
+
+  const create = async (overrides) => {
+    const res = await createReport(pair.warga, overrides);
+    assert.equal(res.status, 201);
+    const body = await res.json();
+    return body.ticketCode;
+  };
+
+  const onPetugas = (code, label) =>
+    waitFor(
+      async () => {
+        const body = await fetch(`${pair.petugas}/api/admin/reports?q=${encodeURIComponent(code)}`, {
+          headers: { cookie: admin.cookie },
+        }).then(json);
+        return body.reports?.find((row) => row.ticket_code === code) || null;
+      },
+      { label }
+    );
+
+  const support = (code, name) =>
+    fetch(`${pair.warga}/api/public/reports/${encodeURIComponent(code)}/support`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(name ? { reporterName: name } : {}),
+    });
+
+  const similarFor = (title, category, locationName) =>
+    fetch(
+      `${pair.warga}/api/public/reports/similar?title=${encodeURIComponent(title)}` +
+        `&category=${encodeURIComponent(category)}&locationName=${encodeURIComponent(locationName)}`
+    ).then(json);
+
+  const main = await create({
+    title: 'Lampu Jalan Mati di Gang Melati',
+    locationName: 'Jl. Melati Blok C No. 12',
+    category: 'Penerangan',
+    urgency: 'Sedang',
+  });
+
+  // Kandidat ditawarkan untuk draf dengan judul dan lokasi yang sama.
+  const similar = await similarFor('Lampu jalan mati gang melati', 'Penerangan', 'Jl. Melati Blok C No. 12');
+  const candidate = similar.candidates.find((row) => row.ticket_code === main);
+  assert.ok(candidate, 'laporan yang baru dibuat harus tampil sebagai kandidat serupa');
+  assert.ok(candidate.score >= 0.8, `kemiripan harus tinggi, dapat ${candidate.score}`);
+  assert.ok(candidate.reasons.includes('Lokasi sama'));
+  assert.equal(candidate.support_count, 0);
+  assert.ok(similar.candidates.length <= 3, 'kandidat dibatasi agar formulir tidak penuh');
+
+  // Draf yang benar-benar berbeda tidak menawarkan kandidat tersebut.
+  const unrelated = await similarFor('Saluran mampet dekat pasar', 'Drainase & Kebersihan', 'Jl. Kenanga Raya');
+  assert.ok(!unrelated.candidates.some((row) => row.ticket_code === main));
+  assert.ok(unrelated.candidates.every((row) => row.score >= 0.32), 'semua kandidat harus di atas ambang');
+
+  // Dua warga mendukung laporan yang sama.
+  const firstSupport = await support(main, 'Warga Satu');
+  assert.equal(firstSupport.status, 201);
+  assert.equal((await json(firstSupport)).supportCount, 1);
+  const secondSupport = await support(main);
+  assert.equal(secondSupport.status, 201);
+  const secondBody = await json(secondSupport);
+  assert.equal(secondBody.supportCount, 2);
+  assert.match(secondBody.support.support_id, /^[0-9a-f-]{36}$/);
+
+  const track = await fetch(`${pair.warga}/api/public/track/${encodeURIComponent(main)}`).then(json);
+  assert.equal(track.report.support_count, 2);
+
+  const feed = await fetch(`${pair.warga}/api/public/reports?limit=50`).then(json);
+  assert.equal(feed.reports.find((row) => row.ticket_code === main).support_count, 2);
+
+  // Dukungan hanya diterima di portal warga.
+  const wrongPortal = await fetch(`${pair.petugas}/api/public/reports/${encodeURIComponent(main)}/support`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(wrongPortal.status, 404);
+  assert.equal((await support('#LPR-2020-999')).status, 404);
+
+  const mainOnPetugas = await onPetugas(main, 'laporan utama tersinkron ke portal petugas');
+  await waitFor(
+    async () => {
+      const body = await callAdmin(`/api/admin/reports/${mainOnPetugas.id}`).then(json);
+      return body.report?.support_count === 2;
+    },
+    { label: 'dukungan tersinkron ke portal petugas' }
+  );
+
+  // Laporan duplikat dengan satu dukungan warga.
+  const duplicate = await create({
+    title: 'Lampu Gang Melati Padam',
+    locationName: 'Jl. Melati Blok C',
+    category: 'Penerangan',
+  });
+  assert.equal((await json(await support(duplicate, 'Warga Dua'))).supportCount, 1);
+
+  const duplicateOnPetugas = await onPetugas(duplicate, 'laporan duplikat tersinkron ke portal petugas');
+  await waitFor(
+    async () => {
+      const body = await callAdmin(`/api/admin/reports/${duplicateOnPetugas.id}`).then(json);
+      return body.report?.support_count === 1;
+    },
+    { label: 'dukungan laporan duplikat tersinkron' }
+  );
+
+  const candidates = await callAdmin(`/api/admin/reports/${duplicateOnPetugas.id}/duplicates`).then(json);
+  assert.ok(
+    candidates.candidates.some((row) => row.ticket_code === main),
+    'laporan utama harus muncul sebagai kandidat untuk admin'
+  );
+
+  // Penggabungan: dukungan pindah, tiket duplikat ditutup dan bertaut ke tiket utama.
+  const merged = await callAdmin(`/api/admin/reports/${mainOnPetugas.id}/merge`, {
+    method: 'POST',
+    body: JSON.stringify({ duplicateId: duplicateOnPetugas.id }),
+  });
+  assert.equal(merged.status, 200);
+  const mergedBody = await json(merged);
+  assert.equal(mergedBody.report.support_count, 3);
+  assert.equal(mergedBody.movedSupports, 1);
+  assert.equal(mergedBody.merged.status, 'ditolak');
+  assert.equal(mergedBody.merged.merged_into, main);
+  assert.ok(mergedBody.merged.rejection_reason.includes(main));
+  assert.equal(mergedBody.merged.support_count, 0);
+
+  // Penggabungan ganda dan ke diri sendiri ditolak.
+  const again = await callAdmin(`/api/admin/reports/${mainOnPetugas.id}/merge`, {
+    method: 'POST',
+    body: JSON.stringify({ duplicateId: duplicateOnPetugas.id }),
+  });
+  assert.equal(again.status, 400);
+
+  const selfMerge = await callAdmin(`/api/admin/reports/${mainOnPetugas.id}/merge`, {
+    method: 'POST',
+    body: JSON.stringify({ duplicateId: mainOnPetugas.id }),
+  });
+  assert.equal(selfMerge.status, 400);
+
+  const unknownDuplicate = await callAdmin(`/api/admin/reports/${mainOnPetugas.id}/merge`, {
+    method: 'POST',
+    body: JSON.stringify({ duplicateId: 999_999 }),
+  });
+  assert.equal(unknownDuplicate.status, 400);
+
+  const forbidden = await fetch(`${pair.petugas}/api/admin/reports/${mainOnPetugas.id}/merge`, {
+    method: 'POST',
+    headers: { cookie: teknisi.cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ duplicateId: duplicateOnPetugas.id }),
+  });
+  assert.equal(forbidden.status, 403);
+
+  // Portal warga menerima hasil penggabungan dan dukungan yang berpindah.
+  await waitFor(
+    async () => {
+      const body = await fetch(`${pair.warga}/api/public/track/${encodeURIComponent(duplicate)}`).then(json);
+      return body.report?.status === 'ditolak' && body.report?.merged_into === main;
+    },
+    { label: 'penggabungan tersinkron ke portal warga' }
+  );
+
+  const moved = await waitFor(
+    async () => {
+      const body = await fetch(`${pair.warga}/api/public/track/${encodeURIComponent(main)}`).then(json);
+      return body.report?.support_count === 3 ? body : null;
+    },
+    { label: 'dukungan berpindah ke laporan utama di portal warga' }
+  );
+  assert.equal(moved.report.support_count, 3);
+
+  const mergedTrack = await fetch(`${pair.warga}/api/public/track/${encodeURIComponent(duplicate)}`).then(json);
+  assert.equal(mergedTrack.report.support_count, 0);
+  assert.equal(mergedTrack.report.status, 'ditolak');
+
+  // Tiket yang sudah digabungkan tidak bisa didukung lagi dan tidak ditawarkan.
+  assert.equal((await support(duplicate, 'Warga Telat')).status, 400);
+  const afterMerge = await similarFor('Lampu gang melati padam', 'Penerangan', 'Jl. Melati Blok C');
+  assert.ok(!afterMerge.candidates.some((row) => row.ticket_code === duplicate));
+});
