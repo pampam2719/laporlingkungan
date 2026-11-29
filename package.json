@@ -14,7 +14,7 @@
     "start:api": "node server/start-all.js api",
     "start:warga": "node server/portal.js warga",
     "start:petugas": "node server/portal.js petugas",
-    "test": "node --test test/api.contract.test.js test/sync.outbox.test.js"
+    "test": "node --test test/api.contract.test.js test/sync.outbox.test.js test/sla.unit.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
