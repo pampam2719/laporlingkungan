@@ -64,6 +64,9 @@ export default function PortalLayout() {
           </nav>
 
           <div className="v2-nav-actions">
+            <Link to="/laporan-saya" className="v2-btn v2-btn-ghost" onClick={() => setOpen(false)}>
+              Laporan Saya
+            </Link>
             <Link to="/lacak" className="v2-btn v2-btn-outline" onClick={() => setOpen(false)}>
               <Search size={15} />
               Cek Kode Tiket
@@ -107,7 +110,10 @@ export default function PortalLayout() {
             <h3>Informasi</h3>
             <Link to="/privasi">Kebijakan Privasi</Link>
             <Link to="/panduan">Panduan Pengguna</Link>
+            <Link to="/faq">FAQ</Link>
+            <Link to="/tentang">Tentang</Link>
             <Link to="/transparansi">Transparansi Publik</Link>
+            <Link to="/laporan-saya">Laporan Saya</Link>
             <a href={STAFF_LOGIN_URL} target="_blank" rel="noreferrer">
               Portal Petugas
             </a>

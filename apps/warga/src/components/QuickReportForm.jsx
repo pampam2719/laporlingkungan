@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '@shared/api.js';
+import { saveMyTicket } from '../pages/MyReports.jsx';
 import {
   AlertTriangle,
   ArrowRight,
@@ -141,6 +142,7 @@ export default function QuickReportForm() {
         throw new Error(body.error || 'Gagal mengirim laporan.');
       }
       const body = await response.json();
+      saveMyTicket(body?.ticketCode);
       setSuccess(body);
       setTitle('');
       setDescription('');

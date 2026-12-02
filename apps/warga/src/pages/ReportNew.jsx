@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '@shared/api.js';
+import { saveMyTicket } from './MyReports.jsx';
 import { CATEGORIES, URGENCIES, timeAgo } from '@shared/lib/format.js';
 import { Alert, CopyButton, Field, StatusBadge } from '@shared/components/ui.jsx';
 import {
@@ -146,6 +147,7 @@ export default function ReportNew() {
       Object.entries(form).forEach(([key, value]) => data.append(key, value));
       data.append('photo', photo);
       const response = await api.createReport(data);
+      saveMyTicket(response?.ticketCode);
       setResult(response);
       setForm(initialForm);
       setPhoto(null);

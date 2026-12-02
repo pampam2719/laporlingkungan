@@ -125,6 +125,8 @@ export default function Home() {
                 <button
                   type="button"
                   className="v2-btn v2-btn-accent"
+                  aria-label="Lacak kode tiket"
+                  disabled={!trackCode.trim()}
                   onClick={() => {
                     if (trackCode.trim()) {
                       navigate(`/lacak?ticket=${encodeURIComponent(trackCode.trim())}`);

@@ -1,0 +1,13 @@
+{
+  "name": "LaporLingkungan — Portal Warga",
+  "short_name": "LaporLingkungan",
+  "description": "Layanan aspirasi & pengaduan publik kota",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAFAFA",
+  "theme_color": "#0D9488",
+  "icons": [
+    { "src": "/logo-mark.png", "sizes": "64x64", "type": "image/png" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

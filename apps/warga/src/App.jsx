@@ -6,6 +6,7 @@ import ReportProof from './pages/ReportProof.jsx';
 import Track from './pages/Track.jsx';
 import ComplaintMap from './pages/ComplaintMap.jsx';
 import PublicInfo from './pages/PublicInfo.jsx';
+import MyReports from './pages/MyReports.jsx';
 import Transparency from './pages/Transparency.jsx';
 
 export default function App() {
@@ -19,6 +20,9 @@ export default function App() {
         <Route path="/peta" element={<ComplaintMap />} />
         <Route path="/privasi" element={<PublicInfo topic="privasi" />} />
         <Route path="/panduan" element={<PublicInfo topic="panduan" />} />
+        <Route path="/faq" element={<PublicInfo topic="faq" />} />
+        <Route path="/tentang" element={<PublicInfo topic="tentang" />} />
+        <Route path="/laporan-saya" element={<MyReports />} />
         <Route path="/transparansi" element={<Transparency />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
