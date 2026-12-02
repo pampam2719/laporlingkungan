@@ -96,7 +96,7 @@ export default function PortalLayout() {
             </p>
             <p className="v2-muted" style={{ marginTop: 10, fontSize: 14 }}>
               Bantuan darurat: <a href="tel:112">112</a> &middot; Pengurus kota:
-              <a href="tel:081211002200"> 0812-1100-2200</a>
+              tel. 0813-4455-6677
             </p>
           </div>
           <div className="v2-footer-col">
