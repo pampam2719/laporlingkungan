@@ -357,8 +357,8 @@ export default function Track() {
                     <ArrowRight size={15} /> Bukti publik
                   </Link>
                   <CopyButton text={report.ticket_code} label="Salin kode tiket" />
-                  <a className="btn btn-ghost btn-sm" href="tel:081211002200">
-                    <Phone size={15} /> 0812-1100-2200
+                  <a className="btn btn-ghost btn-sm" href="tel:081344556677">
+                    <Phone size={15} /> 0813-4455-6677
                   </a>
                 </div>
               </div>

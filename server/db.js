@@ -284,7 +284,7 @@ function seed() {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const now = new Date().toISOString();
-    insert.run('Sari Wulandari', 'admin@laporlingkungan.id', '0812-1100-2200', 'Koordinator Kota', null, passwordHash, 'admin', now);
+    insert.run('Sari Wulandari', 'admin@laporlingkungan.id', '0813-4455-6677', 'Koordinator Kota', null, passwordHash, 'admin', now);
     insert.run('Budi Santoso', 'budi@laporlingkungan.id', '0813-4455-6677', 'Teknisi Lapangan', 'Penerangan & Kelistrikan', passwordHash, 'teknisi', now);
     insert.run('Agus Prasetyo', 'agus@laporlingkungan.id', '0857-8899-1122', 'Teknisi Lapangan', 'Jalan, Drainase & Bangunan', passwordHash, 'teknisi', now);
   }
