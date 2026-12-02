@@ -1,44 +1,49 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '@shared/api.js';
 import {
   ArrowRight,
+  Camera,
   CheckCircle,
   Clock,
   Inbox,
   Loader,
   MapPin,
-  Search,
   ShieldCheck,
+  Wrench,
 } from '@shared/components/icons.jsx';
 import QuickReportForm from '../components/QuickReportForm.jsx';
-import { statusMeta, slaMeta, timeAgo } from '@shared/lib/format.js';
+import { statusMeta, timeAgo } from '@shared/lib/format.js';
 import { useLiveUpdates } from '@shared/hooks/useLiveUpdates.js';
 
 const STEPS = [
   {
     n: '01',
-    title: 'Penerimaan & Validasi Sistem',
-    body: 'Laporan diterima otomatis dan diverifikasi petugas dalam 1x24 jam.',
-    time: 'Otomatis & verifikasi 1x24 jam',
+    title: 'Laporan Diterima & Validasi',
+    body: 'Laporan masuk otomatis dan diverifikasi petugas untuk memastikan data lengkap.',
+    time: 'Maks. 1x24 jam',
+    icon: Inbox,
   },
   {
     n: '02',
-    title: 'Penugasan Tim Lapangan',
-    body: 'Diteruskan ke unit teknis terkait sesuai sektor layanan.',
-    time: '2-3 hari kerja',
+    title: 'Disposisi ke Tim Lapangan',
+    body: 'Laporan diteruskan ke unit teknis sesuai sektor layanan dan wilayah kejadian.',
+    time: 'Maks. 2 hari kerja',
+    icon: Wrench,
   },
   {
     n: '03',
-    title: 'Eksekusi & Bukti Penanganan',
-    body: 'Petugas mengunggah foto sebelum & sesudah perbaikan.',
-    time: 'Sesuai jadwal tindak lanjut',
+    title: 'Proses Penanganan & Bukti Foto',
+    body: 'Petugas menindaklanjuti di lapangan dan mengunggah bukti sebelum & sesudah.',
+    time: 'Maks. 5 hari kerja',
+    icon: Camera,
   },
   {
     n: '04',
-    title: 'Konfirmasi Pelapor & Selesai',
-    body: 'Pelapor memberi rating kepuasan atas hasil kerja.',
+    title: 'Konfirmasi & Selesai',
+    body: 'Pelapor mengonfirmasi hasil penanganan dan memberi penilaian kepuasan.',
     time: 'Setelah bukti diunggah',
+    icon: CheckCircle,
   },
 ];
 
@@ -52,6 +57,7 @@ function formatMinutes(value) {
 
 export default function Home() {
   const navigate = useNavigate();
+  const { hash } = useLocation();
   const [summary, setSummary] = useState(null);
   const [recent, setRecent] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -78,65 +84,57 @@ export default function Home() {
 
   useLiveUpdates(() => load());
 
+  useEffect(() => {
+    if (!hash) return;
+    const target = document.getElementById(hash.replace('#', ''));
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [hash, loading]);
+
   const stats = summary?.stats || { total: 0, selesai: 0, proses: 0 };
-  const completionRate = stats.total
-    ? Math.round((stats.selesai / stats.total) * 100)
-    : 0;
+
+  function submitTrack(event) {
+    event.preventDefault();
+    if (!trackCode.trim()) return;
+    navigate(`/lacak?ticket=${encodeURIComponent(trackCode.trim())}`);
+  }
 
   return (
     <>
-      <section className="v2-hero">
-        <div className="v2-container v2-hero-grid">
-          <div className="v2-hero-left">
-            <span className="v2-badge-soft">
-              <ShieldCheck size={14} />
-              100% Aman, Rahasia &amp; Tanpa Biaya
+      <section className="gov-hero">
+        <div className="gov-shell gov-hero-grid">
+          <div className="gov-hero-copy">
+            <span className="gov-badge-official">
+              <ShieldCheck size={16} />
+              Layanan Terpadu &amp; Terlindungi
             </span>
-            <h1 className="v2-h1">Jangan Takut Lapor, Semua Layanan Gratis!</h1>
-            <p className="v2-lead">
+
+            <h1 className="gov-h1">Jangan Takut Lapor, Semua Layanan Gratis!</h1>
+
+            <p className="gov-lead">
               Suara Anda sangat berarti. Mari kita saling menjaga dan mendukung demi menciptakan
               lingkungan yang aman agar kita bisa bertumbuh dan berkembang bersama.
             </p>
-            <ul className="v2-assurances">
-              <li>
-                <CheckCircle size={18} />
-                Identitas terlindungi (opsi samaran &amp; rahasia)
-              </li>
-              <li>
-                <CheckCircle size={18} />
-                Tanpa pungutan biaya dari awal hingga tuntas
-              </li>
-              <li>
-                <CheckCircle size={18} />
-                Dipantau transparan hingga selesai
-              </li>
-            </ul>
 
-            <div className="v2-mini-track">
-              <label htmlFor="quick-track">Lacak Status Cepat</label>
-              <div className="v2-mini-track-row">
+            <form className="gov-tracker" onSubmit={submitTrack}>
+              <label htmlFor="quick-track">Lacak Kode Tiket</label>
+              <div className="gov-tracker-row">
                 <input
                   id="quick-track"
                   type="text"
                   value={trackCode}
                   onChange={(event) => setTrackCode(event.target.value)}
-                  placeholder="Masukkan kode tiket, mis. #LPR-2026-007"
+                  placeholder="Contoh: LPR-2026-007"
+                  autoComplete="off"
                 />
-                <button
-                  type="button"
-                  className="v2-btn v2-btn-accent"
-                  aria-label="Lacak kode tiket"
-                  disabled={!trackCode.trim()}
-                  onClick={() => {
-                    if (trackCode.trim()) {
-                      navigate(`/lacak?ticket=${encodeURIComponent(trackCode.trim())}`);
-                    }
-                  }}
-                >
-                  <ArrowRight size={16} />
+                <button type="submit" className="gov-btn gov-btn-primary" disabled={!trackCode.trim()}>
+                  Lacak
+                  <ArrowRight size={15} />
                 </button>
               </div>
-            </div>
+              <p className="gov-tracker-hint">
+                Masukkan kode tiket yang Anda terima setelah laporan dikirim.
+              </p>
+            </form>
           </div>
 
           <div id="form-laporan">
@@ -145,124 +143,141 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="v2-section">
-        <div className="v2-container">
-          <div className="v2-section-head">
-            <span className="v2-eyebrow">Alur Penanganan</span>
-            <h2 className="v2-h2">Bagaimana Laporanmu Diproses?</h2>
-            <p className="v2-sub">
-              Setiap laporan melewati empat tahap yang transparan, dengan estimasi waktu yang jelas.
-            </p>
-          </div>
-          <div className="v2-bento">
-            {STEPS.map((step) => (
-              <article key={step.n} className="v2-bento-card">
-                <span className="v2-bento-number" aria-hidden="true">
-                  {step.n}
-                </span>
-                <span className="v2-time-badge">
-                  <Clock size={12} />
-                  {step.time}
-                </span>
-                <h3>{step.title}</h3>
-                <p>{step.body}</p>
-              </article>
-            ))}
+      <section className="gov-metrics-band" aria-label="Statistik kinerja layanan">
+        <div className="gov-shell">
+          <div className="gov-metrics">
+            <div className="gov-metric">
+              <span className="gov-metric-icon" aria-hidden="true">
+                <Inbox size={18} />
+              </span>
+              <span className="gov-metric-label">Total Laporan Masuk</span>
+              <span className="gov-metric-value">{stats.total}</span>
+              <small>Seluruh laporan yang diterima</small>
+            </div>
+            <div className="gov-metric">
+              <span className="gov-metric-icon" aria-hidden="true">
+                <Clock size={18} />
+              </span>
+              <span className="gov-metric-label">Sedang Ditindaklanjuti</span>
+              <span className="gov-metric-value">{stats.proses}</span>
+              <small>Dalam verifikasi &amp; penanganan</small>
+            </div>
+            <div className="gov-metric">
+              <span className="gov-metric-icon" aria-hidden="true">
+                <CheckCircle size={18} />
+              </span>
+              <span className="gov-metric-label">Laporan Tuntas</span>
+              <span className="gov-metric-value">{stats.selesai}</span>
+              <small>Ditutup dengan bukti penanganan</small>
+            </div>
+            <div className="gov-metric">
+              <span className="gov-metric-icon" aria-hidden="true">
+                <Wrench size={18} />
+              </span>
+              <span className="gov-metric-label">Rata-rata Waktu Respons</span>
+              <span className="gov-metric-value">
+                {formatMinutes(summary?.median?.perbaikanMenit ?? null)}
+              </span>
+              <small>Median waktu penanganan</small>
+            </div>
           </div>
         </div>
       </section>
 
-      <section className="v2-section" id="transparansi">
-        <div className="v2-container">
-          <div className="v2-section-head">
-            <span className="v2-eyebrow">Transparansi Publik</span>
-            <h2 className="v2-h2">Kinerja Layanan Kota</h2>
-            <p className="v2-sub">
-              Data dihitung langsung dari database, tanpa rekap manual.
+      <section className="gov-section" id="alur">
+        <div className="gov-shell">
+          <div className="gov-section-head">
+            <span className="gov-eyebrow">Alur Layanan</span>
+            <h2 className="gov-h2">Standar Alur Penanganan Laporan</h2>
+            <p className="gov-sub">
+              Setiap laporan melewati empat tahap yang sama, dengan estimasi waktu yang jelas dan
+              dapat Anda pantau kapan saja.
+            </p>
+          </div>
+
+          <ol className="gov-steps">
+            {STEPS.map((step) => {
+              const Icon = step.icon;
+              return (
+                <li key={step.n} className="gov-step">
+                  <span className="gov-step-node" aria-hidden="true">
+                    <Icon size={22} />
+                    <span className="gov-step-number">{step.n}</span>
+                  </span>
+                  <h3>{step.title}</h3>
+                  <p>{step.body}</p>
+                  <span className="gov-step-time">
+                    <Clock size={12} />
+                    {step.time}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      </section>
+
+      <section className="gov-section gov-section-alt" id="transparansi">
+        <div className="gov-shell">
+          <div className="gov-section-head">
+            <span className="gov-eyebrow">Transparansi Publik</span>
+            <h2 className="gov-h2">Aduan Terbaru Warga</h2>
+            <p className="gov-sub">
+              Tiga laporan terakhir yang masuk ke sistem — ditampilkan tanpa identitas pelapor agar
+              publik dapat memantau kinerja layanan.
             </p>
           </div>
 
           {loading ? (
-            <div className="v2-loading">
-              <Loader size={16} className="v2-spin" />
-              Memuat statistik...
+            <div className="gov-loading">
+              <Loader size={16} className="gov-spin" />
+              Memuat laporan terbaru...
             </div>
+          ) : recent.length === 0 ? (
+            <div className="gov-empty">Belum ada laporan publik yang ditampilkan.</div>
           ) : (
-            <>
-              <div className="v2-metrics">
-                <div className="v2-metric">
-                  <span className="v2-metric-label">Total Aduan Masuk</span>
-                  <span className="v2-metric-value">{stats.total}</span>
-                  <small>Seluruh laporan yang diterima</small>
-                </div>
-                <div className="v2-metric">
-                  <span className="v2-metric-label">Rata-rata Waktu Respons</span>
-                  <span className="v2-metric-value">
-                    {formatMinutes(summary?.median?.perbaikanMenit ?? null)}
-                  </span>
-                  <small>Median waktu perbaikan</small>
-                </div>
-                <div className="v2-metric">
-                  <span className="v2-metric-label">Persentase Selesai</span>
-                  <span className="v2-metric-value">{completionRate}%</span>
-                  <small>{stats.selesai} dari {stats.total} laporan tuntas</small>
-                </div>
-              </div>
-
-              <div className="v2-section-head" style={{ marginTop: 24, marginBottom: 12 }}>
-                <h2 className="v2-h2" style={{ fontSize: 22 }}>
-                  Laporan Terbaru yang Sedang Ditangani
-                </h2>
-              </div>
-
-              {recent.length === 0 ? (
-                <div className="v2-empty">Belum ada laporan publik yang ditampilkan.</div>
-              ) : (
-                <div className="v2-feed-grid">
-                  {recent.map((report) => (
-                    <Link
-                      key={report.ticket_code}
-                      to={`/laporan/${encodeURIComponent(report.ticket_code)}`}
-                      className="v2-feed-card"
-                    >
-                      <div className="v2-feed-top">
-                        <span className={`tag tag-${statusMeta(report.status).tone}`}>
-                          {statusMeta(report.status).short}
-                        </span>
-                        <span className="v2-muted" style={{ fontSize: 12 }}>
-                          {report.category}
-                        </span>
-                      </div>
-                      <h3>{report.title}</h3>
-                      <div className="v2-feed-meta">
-                        <span>
-                          <MapPin size={12} />
-                          {report.location_name}
-                        </span>
-                        <span>
-                          <Clock size={12} />
-                          {timeAgo(report.created_at)}
-                        </span>
-                      </div>
-                      <div className="v2-feed-foot">
-                        <span>{report.ticket_code}</span>
-                        <span>
-                          Lihat bukti <ArrowRight size={13} />
-                        </span>
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-              )}
-
-              <div style={{ marginTop: 18 }}>
-                <Link to="/transparansi" className="v2-btn v2-btn-outline">
-                  <Inbox size={15} />
-                  Lihat statistik lengkap
-                </Link>
-              </div>
-            </>
+            <div className="gov-feed">
+              {recent.map((report) => {
+                const meta = statusMeta(report.status);
+                return (
+                  <Link
+                    key={report.ticket_code}
+                    to={`/laporan/${encodeURIComponent(report.ticket_code)}`}
+                    className="gov-feed-card"
+                  >
+                    <div className="gov-feed-top">
+                      <span className={`tag tag-${meta.tone}`}>{meta.short}</span>
+                      <span className="gov-feed-cat">{report.category}</span>
+                    </div>
+                    <h3>{report.title}</h3>
+                    <div className="gov-feed-meta">
+                      <span>
+                        <MapPin size={12} />
+                        {report.location_name}
+                      </span>
+                      <span>
+                        <Clock size={12} />
+                        {timeAgo(report.created_at)}
+                      </span>
+                    </div>
+                    <div className="gov-feed-foot">
+                      <span>{report.ticket_code}</span>
+                      <span>
+                        Lihat bukti <ArrowRight size={13} />
+                      </span>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
           )}
+
+          <div className="gov-feed-actions">
+            <Link to="/transparansi" className="gov-btn gov-btn-outline">
+              <Inbox size={15} />
+              Lihat statistik lengkap
+            </Link>
+          </div>
         </div>
       </section>
     </>

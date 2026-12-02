@@ -18,9 +18,9 @@ import {
 } from '@shared/components/icons.jsx';
 
 const KINDS = [
-  { key: 'keluhan', label: 'Keluhan Lapangan', icon: AlertTriangle },
+  { key: 'keluhan', label: 'Pengaduan Lingkungan', icon: AlertTriangle },
   { key: 'usulan', label: 'Usulan Perbaikan', icon: Star },
-  { key: 'informasi', label: 'Tanya Layanan', icon: ShieldCheck },
+  { key: 'informasi', label: 'Permintaan Informasi', icon: ShieldCheck },
 ];
 
 const URGENCY_OPTIONS = [
@@ -107,9 +107,7 @@ export default function QuickReportForm() {
     navigator.geolocation.getCurrentPosition(
       (position) => {
         const { latitude, longitude } = position.coords;
-        setLocationDetail(
-          `Koordinat ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`
-        );
+        setLocationDetail(`Koordinat ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
         setGpsState('Lokasi GPS terpasang.');
       },
       () => setGpsState('Izin lokasi ditolak atau tidak tersedia.')
@@ -159,18 +157,22 @@ export default function QuickReportForm() {
 
   if (success) {
     return (
-      <div className="v2-form-card">
-        <div className="v2-success">
-          <h3>Laporan terkirim</h3>
+      <div className="gov-form-card">
+        <div className="gov-success">
+          <span className="gov-success-badge">
+            <CheckCircle size={14} />
+            Laporan terkirim
+          </span>
+          <h3>Simpan kode tiket Anda</h3>
           <p>
-            Simpan kode tiket ini untuk memantau progres dan memberikan penilaian setelah
-            selesai.
+            Gunakan kode ini untuk memantau progres penanganan dan memberikan penilaian setelah
+            laporan selesai ditangani.
           </p>
-          <span className="v2-ticket">{success.ticketCode}</span>
-          <div className="v2-row">
+          <span className="gov-ticket">{success.ticketCode}</span>
+          <div className="gov-grid-2" style={{ marginTop: 6 }}>
             <button
               type="button"
-              className="v2-btn v2-btn-solid v2-btn-block"
+              className="gov-btn gov-btn-primary gov-btn-block"
               onClick={() => navigate(`/laporan/${encodeURIComponent(success.ticketCode)}`)}
             >
               Lihat bukti laporan
@@ -178,7 +180,7 @@ export default function QuickReportForm() {
             </button>
             <button
               type="button"
-              className="v2-btn v2-btn-outline v2-btn-block"
+              className="gov-btn gov-btn-outline gov-btn-block"
               onClick={() => setSuccess(null)}
             >
               Buat laporan lain
@@ -190,17 +192,13 @@ export default function QuickReportForm() {
   }
 
   return (
-    <form className="v2-form-card" onSubmit={handleSubmit} noValidate>
-      <div className="v2-form-head">
+    <form className="gov-form-card" onSubmit={handleSubmit} noValidate>
+      <div className="gov-form-head">
         <h2>Laporkan Sekarang</h2>
         <span>Tanpa akun &middot; Tanpa biaya</span>
       </div>
 
-      <div
-        className="v2-segmented"
-        role="radiogroup"
-        aria-label="Jenis laporan"
-      >
+      <div className="gov-tabs" role="radiogroup" aria-label="Jenis laporan">
         {KINDS.map((item) => {
           const Icon = item.icon;
           return (
@@ -209,6 +207,7 @@ export default function QuickReportForm() {
               type="button"
               role="radio"
               aria-checked={kind === item.key}
+              className={`gov-tab${kind === item.key ? ' is-active' : ''}`}
               onClick={() => setKind(item.key)}
             >
               <Icon size={15} />
@@ -218,9 +217,10 @@ export default function QuickReportForm() {
         })}
       </div>
 
-      <div className={`v2-field${errors.title ? ' is-error' : ''}`}>
-        <div className="v2-field-label">
-          <span>Topik / Ringkasan Masalah</span>
+      <div className={`gov-field${errors.title ? ' is-error' : ''}`}>
+        <div className="gov-field-label">
+          <span>Judul Laporan</span>
+          <small>{title.length}/120</small>
         </div>
         <input
           type="text"
@@ -229,13 +229,13 @@ export default function QuickReportForm() {
           placeholder="Contoh: Lampu jalan padam di Jl. Melati"
           maxLength={120}
         />
-        {errors.title && <div className="v2-field-error">{errors.title}</div>}
+        {errors.title && <div className="gov-field-error">{errors.title}</div>}
       </div>
 
-      <div className={`v2-field${errors.description ? ' is-error' : ''}`}>
-        <div className="v2-field-label">
-          <span>Detail Kronologi</span>
-          <small style={{ color: description.trim().length >= 20 ? 'var(--v2-soft-ink)' : 'var(--v2-muted)' }}>
+      <div className={`gov-field${errors.description ? ' is-error' : ''}`}>
+        <div className="gov-field-label">
+          <span>Uraian Lengkap</span>
+          <small style={{ color: description.trim().length >= 20 ? 'var(--gov-soft-ink)' : undefined }}>
             {description.trim().length}/20
           </small>
         </div>
@@ -244,14 +244,14 @@ export default function QuickReportForm() {
           onChange={(event) => setDescription(event.target.value)}
           placeholder="Jelaskan apa yang terjadi, kapan, dan dampaknya bagi warga."
         />
-        {errors.description && <div className="v2-field-error">{errors.description}</div>}
+        {errors.description && <div className="gov-field-error">{errors.description}</div>}
       </div>
 
-      <div className="v2-row">
-        <div className="v2-field">
-          <div className="v2-field-label">
+      <div className="gov-grid-3">
+        <div className="gov-field">
+          <div className="gov-field-label">
             <span>
-              <Calendar size={14} /> Waktu Kejadian
+              <Calendar size={13} /> Tanggal Kejadian
             </span>
           </div>
           <input
@@ -260,11 +260,9 @@ export default function QuickReportForm() {
             onChange={(event) => setIncidentAt(event.target.value)}
           />
         </div>
-        <div className="v2-field">
-          <div className="v2-field-label">
-            <span>
-              <MapPin size={14} /> Sektor Layanan
-            </span>
+        <div className="gov-field">
+          <div className="gov-field-label">
+            <span>Kategori Masalah</span>
           </div>
           <select value={category} onChange={(event) => setCategory(event.target.value)}>
             <option value="Penerangan">Penerangan</option>
@@ -273,41 +271,8 @@ export default function QuickReportForm() {
             <option value="Gedung & Fasilitas Umum">Fasilitas Umum</option>
           </select>
         </div>
-      </div>
-
-      <div className={`v2-field${errors.locationName ? ' is-error' : ''}`}>
-        <div className="v2-field-label">
-          <span>Titik Lokasi</span>
-        </div>
-        <input
-          type="text"
-          value={locationName}
-          onChange={(event) => setLocationName(event.target.value)}
-          placeholder="Nama jalan / gedung"
-        />
-        {errors.locationName && <div className="v2-field-error">{errors.locationName}</div>}
-      </div>
-
-      <div className="v2-field">
-        <div className="v2-field-label">
-          <span>Detail Lokasi / Patokan</span>
-          <button type="button" className="v2-inline-btn" onClick={useGps}>
-            <MapPin size={13} />
-            Gunakan Pin Peta / GPS
-          </button>
-        </div>
-        <input
-          type="text"
-          value={locationDetail}
-          onChange={(event) => setLocationDetail(event.target.value)}
-          placeholder="Depan warung, dekat simpang, atau koordinat GPS"
-        />
-        {gpsState && <div className="v2-gps-note">{gpsState}</div>}
-      </div>
-
-      <div className="v2-row">
-        <div className="v2-field">
-          <div className="v2-field-label">
+        <div className="gov-field">
+          <div className="gov-field-label">
             <span>Tingkat Urgensi</span>
           </div>
           <select value={urgency} onChange={(event) => setUrgency(event.target.value)}>
@@ -318,8 +283,43 @@ export default function QuickReportForm() {
             ))}
           </select>
         </div>
-        <div className="v2-field">
-          <div className="v2-field-label">
+      </div>
+
+      <div className={`gov-field${errors.locationName ? ' is-error' : ''}`}>
+        <div className="gov-field-label">
+          <span>
+            <MapPin size={13} /> Lokasi Kejadian
+          </span>
+          <button type="button" className="gov-inline-btn" onClick={useGps}>
+            <MapPin size={12} />
+            Pin Lokasi
+          </button>
+        </div>
+        <input
+          type="text"
+          value={locationName}
+          onChange={(event) => setLocationName(event.target.value)}
+          placeholder="Nama jalan / gedung"
+        />
+        {errors.locationName && <div className="gov-field-error">{errors.locationName}</div>}
+      </div>
+
+      <div className="gov-field">
+        <div className="gov-field-label">
+          <span>Detail Lokasi / Patokan</span>
+        </div>
+        <input
+          type="text"
+          value={locationDetail}
+          onChange={(event) => setLocationDetail(event.target.value)}
+          placeholder="Depan warung, dekat simpang, atau koordinat GPS"
+        />
+        {gpsState && <div className="gov-gps-note">{gpsState}</div>}
+      </div>
+
+      <div className="gov-grid-2">
+        <div className="gov-field">
+          <div className="gov-field-label">
             <span>Nama Pelapor (opsional)</span>
           </div>
           <input
@@ -329,32 +329,31 @@ export default function QuickReportForm() {
             placeholder="Kosongkan untuk anonim"
           />
         </div>
-      </div>
-
-      <div className="v2-field">
-        <div className="v2-field-label">
-          <span>Kontak / WhatsApp (opsional)</span>
+        <div className={`gov-field${errors.reporterPhone ? ' is-error' : ''}`}>
+          <div className="gov-field-label">
+            <span>Kontak / WhatsApp (opsional)</span>
+          </div>
+          <input
+            type="tel"
+            value={reporterPhone}
+            onChange={(event) => setReporterPhone(event.target.value)}
+            placeholder="08xx-xxxx-xxxx"
+          />
+          {errors.reporterPhone && <div className="gov-field-error">{errors.reporterPhone}</div>}
         </div>
-        <input
-          type="tel"
-          value={reporterPhone}
-          onChange={(event) => setReporterPhone(event.target.value)}
-          placeholder="08xx-xxxx-xxxx"
-        />
-        {errors.reporterPhone && <div className="v2-field-error">{errors.reporterPhone}</div>}
       </div>
 
-      <div className={`v2-field${errors.photo ? ' is-error' : ''}`}>
-        <div className="v2-field-label">
+      <div className={`gov-field${errors.photo ? ' is-error' : ''}`}>
+        <div className="gov-field-label">
           <span>
-            <Camera size={14} /> Zona Unggah Bukti
+            <Camera size={13} /> Bukti Foto / Video
           </span>
-          <small>Hingga 3 foto, maks 6 MB (JPG/PNG/WEBP)</small>
+          <small>Hingga 3 foto, maks 6 MB</small>
         </div>
         {files.length ? (
           <div style={{ display: 'grid', gap: 8 }}>
             {files.map((file, index) => (
-              <div key={`${file.name}-${index}`} className="v2-preview">
+              <div key={`${file.name}-${index}`} className="gov-preview">
                 <img src={URL.createObjectURL(file)} alt={`Pratinjau ${file.name}`} />
                 <div>
                   <strong>{file.name}</strong>
@@ -362,7 +361,7 @@ export default function QuickReportForm() {
                 </div>
                 <button
                   type="button"
-                  className="v2-link-btn"
+                  className="gov-link-btn"
                   onClick={() => removeFile(index)}
                   aria-label={`Hapus ${file.name}`}
                 >
@@ -373,17 +372,17 @@ export default function QuickReportForm() {
             {files.length < 3 && (
               <button
                 type="button"
-                className="v2-inline-btn"
+                className="gov-inline-btn"
                 onClick={() => fileInputRef.current?.click()}
               >
-                <Upload size={13} />
+                <Upload size={12} />
                 Tambah foto
               </button>
             )}
           </div>
         ) : (
           <label
-            className={`v2-dropzone${dragOver ? ' is-over' : ''}`}
+            className={`gov-dropzone${dragOver ? ' is-over' : ''}`}
             onDragOver={(event) => {
               event.preventDefault();
               setDragOver(true);
@@ -403,35 +402,35 @@ export default function QuickReportForm() {
             />
           </label>
         )}
-        {errors.photo && <div className="v2-field-error">{errors.photo}</div>}
+        {errors.photo && <div className="gov-field-error">{errors.photo}</div>}
       </div>
 
-      <div className="v2-privacy">
-        <label className="v2-privacy-card">
+      <div className="gov-privacy">
+        <label className="gov-privacy-card">
           <input
             type="checkbox"
             checked={anonymous}
             onChange={(event) => setAnonymous(event.target.checked)}
           />
-          <strong>Mode Samaran</strong>
+          <strong>Anonim</strong>
           <small>Nama pelapor disembunyikan dari publik.</small>
         </label>
-        <label className="v2-privacy-card">
+        <label className="gov-privacy-card">
           <input
             type="checkbox"
             checked={isPrivate}
             onChange={(event) => setIsPrivate(event.target.checked)}
           />
-          <strong>Mode Terkunci</strong>
-          <small>Isi aduan &amp; identitas hanya untuk petugas verifikator.</small>
+          <strong>Rahasia</strong>
+          <small>Laporan hanya diakses petugas berwenang.</small>
         </label>
       </div>
 
       {isPrivate && (
-        <div className={`v2-field${errors.accessPin ? ' is-error' : ''}`}>
-          <div className="v2-field-label">
+        <div className={`gov-field${errors.accessPin ? ' is-error' : ''}`}>
+          <div className="gov-field-label">
             <span>
-              <Lock size={14} /> PIN Akses (4-6 digit)
+              <Lock size={13} /> PIN Akses (4-6 digit)
             </span>
           </div>
           <input
@@ -441,40 +440,44 @@ export default function QuickReportForm() {
             onChange={(event) => setAccessPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
             placeholder="Hanya Anda dan petugas yang mengetahui"
           />
-          {errors.accessPin && <div className="v2-field-error">{errors.accessPin}</div>}
+          {errors.accessPin && <div className="gov-field-error">{errors.accessPin}</div>}
         </div>
       )}
 
       {urgency === 'Darurat' && (
-        <div className="v2-assurance" style={{ background: '#fef2f2', borderColor: '#fecaca', color: '#991b1b' }}>
-          <AlertTriangle size={18} />
+        <div className="gov-notice">
+          <AlertTriangle size={17} />
           <p>
-            Untuk kejadian darurat yang mengancam keselamatan, hubungi <a href="tel:112">112</a> terlebih
-            dahulu. Laporan ini tetap diproses dengan tenggat 4 jam.
+            Untuk kejadian darurat yang mengancam keselamatan, hubungi <a href="tel:112">112</a>{' '}
+            terlebih dahulu. Laporan ini tetap diproses dengan tenggat 4 jam.
           </p>
         </div>
       )}
 
-      <div className="v2-assurance">
+      <div className="gov-reminder">
         <ShieldCheck size={18} />
         <p>
-          Jangan Takut Lapor, Semua Layanan Gratis! Suara Anda sangat berarti untuk lingkungan yang
-          aman dan berkembang bersama.
+          Jangan Takut Lapor, Semua Layanan Gratis! Identitas Anda terlindungi sepenuhnya dan tidak
+          ada pungutan biaya apa pun.
         </p>
       </div>
 
-      {errors.submit && <div className="v2-error">{errors.submit}</div>}
+      {errors.submit && <div className="gov-error">{errors.submit}</div>}
 
-      <button type="submit" className="v2-btn v2-btn-solid v2-btn-lg v2-btn-block" disabled={submitting}>
+      <button
+        type="submit"
+        className="gov-btn gov-btn-primary gov-btn-lg gov-btn-block"
+        disabled={submitting}
+      >
         {submitting ? (
           <>
-            <Loader size={16} className="v2-spin" />
+            <Loader size={16} className="gov-spin" />
             Mengirim...
           </>
         ) : (
           <>
-            Kirim Laporan &amp; Dapatkan Kode Tiket
-            <ArrowRight size={16} />
+            Kirim Laporan Sekarang
+            <ArrowRight size={17} />
           </>
         )}
       </button>

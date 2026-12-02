@@ -349,16 +349,22 @@ export default function Track() {
               <div className="panel panel-soft">
                 <h3>Butuh bantuan?</h3>
                 <p>
-                  Hubungi pengurus kota pada jam kerja 08.00–20.00 WIB dengan menyebutkan kode tiket{' '}
-                  <strong>{report.ticket_code}</strong>.
+                  Untuk kejadian yang mengancam keselamatan, hubungi layanan darurat berikut. Saat
+                  menanyakan laporan ini, sebutkan kode tiket <strong>{report.ticket_code}</strong>.
                 </p>
                 <div className="help-actions">
                   <Link className="btn btn-ghost btn-sm" to={`/laporan/${encodeURIComponent(report.ticket_code)}`}>
                     <ArrowRight size={15} /> Bukti publik
                   </Link>
                   <CopyButton text={report.ticket_code} label="Salin kode tiket" />
-                  <a className="btn btn-ghost btn-sm" href="tel:081344556677">
-                    <Phone size={15} /> 0813-4455-6677
+                  <a className="btn btn-ghost btn-sm" href="tel:118">
+                    <Phone size={15} /> Ambulans 118
+                  </a>
+                  <a className="btn btn-ghost btn-sm" href="tel:110">
+                    <Phone size={15} /> Polisi 110
+                  </a>
+                  <a className="btn btn-ghost btn-sm" href="tel:113">
+                    <Phone size={15} /> Damkar 113
                   </a>
                 </div>
               </div>

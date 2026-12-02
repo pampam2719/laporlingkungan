@@ -5,10 +5,23 @@ import App from './App.jsx';
 import { AuthProvider } from '@shared/lib/auth.jsx';
 import '@shared/styles.css';
 import '@shared/portal-v2.css';
+import '@shared/gov-ui.css';
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then((registration) => registration.update().catch(() => {}))
+      .catch(() => {});
+  });
+
+  // Muat ulang sekali ketika service worker baru mengambil kendali, agar warga
+  // langsung melihat versi terbaru tanpa harus membersihkan cache manual.
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return;
+    reloading = true;
+    window.location.reload();
   });
 }
 
