@@ -27,7 +27,7 @@ import {
   Wrench,
 } from '@shared/components/icons.jsx';
 
-function Timeline({ items }) {
+export function Timeline({ items }) {
   return (
     <ol className="timeline">
       {items.map((item, index) => {
@@ -349,10 +349,13 @@ export default function Track() {
               <div className="panel panel-soft">
                 <h3>Butuh bantuan?</h3>
                 <p>
-                  Hubungi pengurus RW 07 pada jam kerja 08.00–20.00 WIB dengan menyebutkan kode tiket{' '}
+                  Hubungi pengurus kota pada jam kerja 08.00–20.00 WIB dengan menyebutkan kode tiket{' '}
                   <strong>{report.ticket_code}</strong>.
                 </p>
                 <div className="help-actions">
+                  <Link className="btn btn-ghost btn-sm" to={`/laporan/${encodeURIComponent(report.ticket_code)}`}>
+                    <ArrowRight size={15} /> Bukti publik
+                  </Link>
                   <CopyButton text={report.ticket_code} label="Salin kode tiket" />
                   <a className="btn btn-ghost btn-sm" href="tel:081211002200">
                     <Phone size={15} /> 0812-1100-2200

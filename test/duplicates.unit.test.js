@@ -96,7 +96,7 @@ test('kandidat di bawah ambang kemiripan tidak ditawarkan', () => {
     id: 2,
     ticket_code: '#LPR-2026-002',
     title: 'Lampu taman padam',
-    location_name: 'Taman Baca RW 07',
+    location_name: 'Taman Baca Kota',
     category: 'Gedung & Fasilitas Umum',
   });
 

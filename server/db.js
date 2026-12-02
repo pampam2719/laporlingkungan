@@ -69,7 +69,12 @@ const SCHEMA = `
     started_at TEXT,
     completed_at TEXT,
     escalated_at TEXT,
-    merged_into TEXT
+    merged_into TEXT,
+    kind TEXT NOT NULL DEFAULT 'keluhan',
+    incident_at TEXT,
+    anonymous INTEGER NOT NULL DEFAULT 1,
+    is_private INTEGER NOT NULL DEFAULT 0,
+    access_pin_hash TEXT
   );
 
   CREATE TABLE IF NOT EXISTS report_logs (
@@ -95,6 +100,15 @@ const SCHEMA = `
     created_at TEXT NOT NULL
   );
 
+  -- Penilaian kepuasan warga setelah laporan selesai. Satu baris per laporan
+  -- agar sinkronisasi antardatabase idempoten (INSERT OR REPLACE).
+  CREATE TABLE IF NOT EXISTS report_ratings (
+    report_id INTEGER PRIMARY KEY REFERENCES reports(id) ON DELETE CASCADE,
+    score INTEGER NOT NULL,
+    comment TEXT,
+    created_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -112,6 +126,17 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_reports_assigned ON reports(assigned_to);
   CREATE INDEX IF NOT EXISTS idx_logs_report ON report_logs(report_id);
   CREATE INDEX IF NOT EXISTS idx_supports_report ON report_supports(report_id);
+
+  CREATE TABLE IF NOT EXISTS report_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    comment_id TEXT NOT NULL UNIQUE,
+    report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    author_type TEXT NOT NULL CHECK (author_type IN ('warga', 'petugas')),
+    author_name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_comments_report ON report_comments(report_id);
 
   -- Antrean sinkronisasi ke database portal pasangan (warga <-> petugas).
   CREATE TABLE IF NOT EXISTS sync_outbox (
@@ -151,6 +176,23 @@ function migrate() {
   // Kode tiket laporan utama bila laporan ini digabungkan sebagai duplikat.
   if (!reportColumns.includes('merged_into')) {
     db.exec('ALTER TABLE reports ADD COLUMN merged_into TEXT');
+  }
+
+  // Jenis laporan, waktu kejadian, dan dua mode privasi dari formulir warga.
+  if (!reportColumns.includes('access_pin_hash')) {
+    db.exec('ALTER TABLE reports ADD COLUMN access_pin_hash TEXT');
+  }
+  if (!reportColumns.includes('kind')) {
+    db.exec("ALTER TABLE reports ADD COLUMN kind TEXT NOT NULL DEFAULT 'keluhan'");
+  }
+  if (!reportColumns.includes('incident_at')) {
+    db.exec('ALTER TABLE reports ADD COLUMN incident_at TEXT');
+  }
+  if (!reportColumns.includes('anonymous')) {
+    db.exec('ALTER TABLE reports ADD COLUMN anonymous INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!reportColumns.includes('is_private')) {
+    db.exec('ALTER TABLE reports ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0');
   }
 }
 
@@ -199,6 +241,14 @@ export function getReportByCode(code) {
     .get(withHash);
 }
 
+export function getComments(reportId) {
+  return db
+    .prepare(
+      'SELECT comment_id, author_type, author_name, body, created_at FROM report_comments WHERE report_id = ? ORDER BY created_at ASC'
+    )
+    .all(reportId);
+}
+
 export function getTimeline(reportId) {
   return db
     .prepare('SELECT * FROM report_logs WHERE report_id = ? ORDER BY datetime(created_at) ASC, id ASC')
@@ -234,7 +284,7 @@ function seed() {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const now = new Date().toISOString();
-    insert.run('Sari Wulandari', 'admin@laporlingkungan.id', '0812-1100-2200', 'Koordinator RW 07', null, passwordHash, 'admin', now);
+    insert.run('Sari Wulandari', 'admin@laporlingkungan.id', '0812-1100-2200', 'Koordinator Kota', null, passwordHash, 'admin', now);
     insert.run('Budi Santoso', 'budi@laporlingkungan.id', '0813-4455-6677', 'Teknisi Lapangan', 'Penerangan & Kelistrikan', passwordHash, 'teknisi', now);
     insert.run('Agus Prasetyo', 'agus@laporlingkungan.id', '0857-8899-1122', 'Teknisi Lapangan', 'Jalan, Drainase & Bangunan', passwordHash, 'teknisi', now);
   }
@@ -269,8 +319,8 @@ function seed() {
       description:
         'Lampu penerangan jalan sudah mati sejak tiga malam terakhir. Gang menjadi sangat gelap dan rawan bagi warga yang pulang malam.',
       category: 'Penerangan',
-      location_name: 'Jl. Melati Blok C No. 12',
-      location_detail: 'Depan pos ronda RT 03, tepat di samping warung Bu Sri',
+      location_name: 'Jl. Melati No. 12',
+      location_detail: 'Depan warung Bu Sri, dekat simpang Jl. Melati',
       urgency: 'Sedang',
       status: 'selesai',
       assigned_to: budi.id,
@@ -287,11 +337,11 @@ function seed() {
       ticket_code: '#LPR-2026-002',
       reporter_name: 'Pak Hendra',
       reporter_phone: '0856-7788-3344',
-      title: 'Jalan Berlubang Dekat Pos Ronda RW 07',
+      title: 'Jalan Berlubang di Jl. Kenanga',
       description:
         'Lubang cukup lebar dan dalam. Sudah dua kali ada pengendara motor yang hampir terjatuh, terutama saat malam karena tidak terlihat.',
       category: 'Jalan & Trotoar',
-      location_name: 'Jl. Kenanga, depan Pos Ronda RW 07',
+      location_name: 'Jl. Kenanga, dekat simpang empat',
       location_detail: '± 20 meter dari pertigaan Gang Anggrek, seberang warung kelontong',
       urgency: 'Darurat',
       status: 'dikerjakan',
@@ -306,11 +356,11 @@ function seed() {
       ticket_code: '#LPR-2026-003',
       reporter_name: 'Bu Yuni',
       reporter_phone: '0821-9988-7766',
-      title: 'Saluran Air Tersumbat di RT 04',
+      title: 'Saluran Air Tersumbat di Gang Anggrek',
       description:
         'Air tidak mengalir dan menggenang sejak hujan kemarin. Bau mulai muncul dan jentik nyamuk terlihat di genangan.',
       category: 'Drainase & Kebersihan',
-      location_name: 'Gang Anggrek RT 04 / RW 07',
+      location_name: 'Gang Anggrek, sisi barat sungai',
       location_detail: 'Di depan rumah No. 8, dekat tiang listrik',
       urgency: 'Sedang',
       status: 'diterima',
@@ -328,7 +378,7 @@ function seed() {
       description:
         'Dua bangku kayu patah pada bagian sandaran dan catnya mengelupas. Anak-anak masih sering memakainya sehingga berisiko.',
       category: 'Gedung & Fasilitas Umum',
-      location_name: 'Taman Baca RW 07',
+      location_name: 'Taman Baca Kota',
       location_detail: 'Halaman balai warga, sebelah kanan pintu masuk',
       urgency: 'Rendah',
       status: 'menunggu',
@@ -349,7 +399,7 @@ function seed() {
       urgency: 'Darurat',
       status: 'ditolak',
       rejection_reason:
-        'Lokasi berada di badan jalan kabupaten, bukan aset RW 07. Laporan sudah diteruskan ke Dinas Perhubungan (call center 112) untuk penanganan alat berat.',
+        'Lokasi berada di badan jalan kabupaten, bukan aset pemerintah kota. Laporan sudah diteruskan ke Dinas Perhubungan (call center 112) untuk penanganan alat berat.',
       assigned_to: null,
       photo_before: '/uploads/seed/pohon-tumbang.jpg',
       technician_note: null,
@@ -402,7 +452,7 @@ function seed() {
         actorId: admin.id,
         actorName: admin.name,
         action: 'Laporan diverifikasi',
-        note: 'Laporan dinyatakan valid oleh pengurus wilayah.',
+        note: 'Laporan dinyatakan valid oleh pengurus kota.',
         from: 'menunggu',
         to: 'diterima',
         at: row.verified_at,
@@ -476,13 +526,13 @@ function seedSupports() {
   if (existing > 0) return;
 
   const rows = [
-    ['seed-support-001', '#LPR-2026-001', 'Ibu Ratna', 'Warga RT 03'],
-    ['seed-support-002', '#LPR-2026-002', 'Pak Hendra', 'Warga RW 07'],
+    ['seed-support-001', '#LPR-2026-001', 'Ibu Ratna', 'Warga Jl. Melati'],
+    ['seed-support-002', '#LPR-2026-002', 'Pak Hendra', 'Warga Jl. Kenanga'],
     ['seed-support-003', '#LPR-2026-002', 'Joko', 'Pengendara motor'],
     ['seed-support-004', '#LPR-2026-002', 'Bu Sri', 'Pemilik warung'],
     ['seed-support-005', '#LPR-2026-002', 'Dimas', 'Karang Taruna'],
-    ['seed-support-006', '#LPR-2026-003', 'Bu Yuni', 'Warga RT 04'],
-    ['seed-support-007', '#LPR-2026-003', 'Pak RT 04', 'Pengurus RT'],
+    ['seed-support-006', '#LPR-2026-003', 'Bu Yuni', 'Warga Gang Anggrek'],
+    ['seed-support-007', '#LPR-2026-003', 'Pak Hendro', 'Pengurus Kota'],
     ['seed-support-008', '#LPR-2026-003', 'Rina', 'Warga Gang Anggrek'],
     ['seed-support-009', '#LPR-2026-004', 'Dimas', 'Karang Taruna'],
   ];

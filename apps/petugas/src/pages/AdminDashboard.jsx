@@ -324,7 +324,7 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
                           rows={3}
                           value={rejectReason}
                           onChange={(event) => setRejectReason(event.target.value)}
-                          placeholder="Contoh: lokasi bukan aset RW 07, atau laporan duplikat."
+                          placeholder="Contoh: lokasi bukan aset pemerintah kota, atau laporan duplikat."
                         />
                       </Field>
                       <div className="action-row">
@@ -557,7 +557,7 @@ export default function AdminDashboard() {
           <div className="dash-hero-top">
             <div>
               <span className="eyebrow">
-                <ShieldCheck size={14} /> Dashboard Pengurus Wilayah
+                <ShieldCheck size={14} /> Dashboard Pengurus Kota
               </span>
               <h1>Selamat bertugas, {user?.name?.split(' ')[0] || 'Pengurus'}.</h1>
               <p>

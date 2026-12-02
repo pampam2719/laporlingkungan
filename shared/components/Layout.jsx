@@ -1,150 +1,125 @@
-import { useEffect, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { useAuth } from '../lib/auth.jsx';
-import { staffDashboardUrl, STAFF_LOGIN_URL } from '../lib/urls.js';
-import { ArrowRight, LogOut, Menu, ShieldCheck, Ticket, Wrench, X } from './icons.jsx';
+import { useState } from 'react';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Menu, Search, User, X } from './icons.jsx';
+import { STAFF_LOGIN_URL } from '@shared/lib/urls.js';
 
-function Logo() {
-  return (
-    <Link to="/" className="brand" aria-label="LaporLingkungan, ke beranda">
-      <span className="brand-mark brand-mark-logo">
-        <img src="/logo-mark.png" alt="" width="40" height="40" />
-      </span>
-      <span className="brand-text">
-        <strong>LaporLingkungan</strong>
-        <small>Portal Warga · fasilitas publik RT/RW &amp; kampus</small>
-      </span>
-    </Link>
-  );
-}
-
-function Header() {
-  const { user, logout } = useAuth();
-  const [open, setOpen] = useState(false);
-  const location = useLocation();
-  const navigate = useNavigate();
-
-  useEffect(() => {
-    setOpen(false);
-  }, [location.pathname]);
-
-  async function handleLogout() {
-    await logout();
-    navigate('/');
-  }
-
-  return (
-    <header className="site-header">
-      <div className="container header-inner">
-        <Logo />
-        <nav className={`site-nav ${open ? 'is-open' : ''}`} aria-label="Navigasi utama">
-          <NavLink to="/" end className="nav-link">
-            Beranda
-          </NavLink>
-          <NavLink to="/lacak" className="nav-link">
-            Lacak Laporan
-          </NavLink>
-          <NavLink to="/lapor" className="nav-link">
-            Buat Laporan
-          </NavLink>
-          {user && (
-            <a href={staffDashboardUrl(user.role)} className="nav-link nav-link-dash" target="_blank" rel="noreferrer">
-              Dashboard Saya
-            </a>
-          )}
-        </nav>
-        <div className="header-actions">
-          {user ? (
-            <>
-              <a href={staffDashboardUrl(user.role)} className="user-chip" target="_blank" rel="noreferrer">
-                <span className={`avatar avatar-${user.role}`}>{user.name.slice(0, 1)}</span>
-                <span className="user-chip-text">
-                  <strong>{user.name}</strong>
-                  <small>{user.role === 'admin' ? 'Pengurus Wilayah' : 'Teknisi Lapangan'}</small>
-                </span>
-              </a>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={handleLogout} title="Keluar">
-                <LogOut size={16} />
-                <span className="hide-sm">Keluar</span>
-              </button>
-            </>
-          ) : (
-            <a href={STAFF_LOGIN_URL} className="btn btn-navy btn-sm" target="_blank" rel="noreferrer">
-              <ShieldCheck size={16} />
-              <span className="hide-sm">Portal Petugas</span>
-              <span className="show-sm">Petugas</span>
-            </a>
-          )}
-          <button
-            type="button"
-            className="menu-toggle"
-            onClick={() => setOpen((value) => !value)}
-            aria-expanded={open}
-            aria-label="Buka menu"
-          >
-            {open ? <X size={22} /> : <Menu size={22} />}
-          </button>
-        </div>
-      </div>
-    </header>
-  );
-}
-
-function Footer() {
-  return (
-    <footer className="site-footer">
-      <div className="container footer-grid">
-        <div className="footer-brand">
-          <Logo />
-          <p>
-            Platform pelaporan dan perbaikan fasilitas publik yang menghubungkan warga, pengurus wilayah, dan teknisi
-            lapangan dalam satu alur kerja yang transparan.
-          </p>
-        </div>
-        <div className="footer-col">
-          <h4>Portal Warga</h4>
-          <Link to="/">Beranda &amp; statistik</Link>
-          <Link to="/lapor">Buat laporan baru</Link>
-          <Link to="/lacak">Lacak kode tiket</Link>
-        </div>
-        <div className="footer-col">
-          <h4>Portal Petugas</h4>
-          <a href={STAFF_LOGIN_URL} target="_blank" rel="noreferrer">
-            <ShieldCheck size={14} /> Login pengurus &amp; teknisi
-          </a>
-          <a href={STAFF_LOGIN_URL} target="_blank" rel="noreferrer">
-            <Ticket size={14} /> Demo admin
-          </a>
-          <a href={STAFF_LOGIN_URL} target="_blank" rel="noreferrer">
-            <Wrench size={14} /> Demo teknisi
-          </a>
-        </div>
-        <div className="footer-col footer-note">
-          <h4>Demo aplikasi</h4>
-          <p>Data pada aplikasi ini adalah data contoh untuk keperluan demonstrasi.</p>
-          <span className="footer-badge">
-            <span className="live-dot" /> Sinkronisasi real-time aktif
-          </span>
-        </div>
-      </div>
-      <div className="container footer-bottom">
-        <span>© {new Date().getFullYear()} LaporLingkungan. Dibuat untuk lingkungan yang lebih responsif.</span>
-        <Link to="/lapor" className="footer-cta">
-          Laporkan kerusakan <ArrowRight size={14} />
-        </Link>
-      </div>
-    </footer>
-  );
-}
+const NAV = [
+  { to: '/', label: 'Buat Laporan', end: true },
+  { to: '/lacak', label: 'Pantau Tiket' },
+  { to: '/peta', label: 'Peta Aduan' },
+  { to: '/transparansi', label: 'Statistik' },
+];
 
 export default function PortalLayout() {
+  const [open, setOpen] = useState(false);
+  const location = useLocation();
+
   return (
-    <div className="app-shell">
-      <Header />
-      <main className="app-main">
+    <div className="v2-page v2-shell">
+      <a className="v2-skip" href="#konten-utama">
+        Lewati ke konten utama
+      </a>
+
+      <div className="v2-nav-wrap">
+        <header className="v2-nav" role="banner">
+          <Link to="/" className="v2-brand" aria-label="Beranda LaporLingkungan">
+            <span className="v2-brand-mark" aria-hidden="true">
+              <img src="/logo-mark.png" alt="" width="22" height="22" />
+            </span>
+            <span className="v2-brand-text">
+              <strong>LaporLingkungan</strong>
+              <small>Layanan aspirasi &amp; pengaduan kota</small>
+            </span>
+          </Link>
+
+          <button
+            type="button"
+            className="v2-nav-toggle"
+            aria-expanded={open}
+            aria-controls="v2-menu"
+            aria-label={open ? 'Tutup menu' : 'Buka menu'}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {open ? <X size={18} /> : <Menu size={18} />}
+          </button>
+
+          <nav
+            id="v2-menu"
+            className={`v2-nav-links${open ? ' is-open' : ''}`}
+            aria-label="Navigasi utama"
+          >
+            {NAV.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  `v2-nav-link${isActive ? ' is-active' : ''}`
+                }
+                onClick={() => setOpen(false)}
+              >
+                {item.label}
+              </NavLink>
+            ))}
+          </nav>
+
+          <div className="v2-nav-actions">
+            <Link to="/lacak" className="v2-btn v2-btn-outline" onClick={() => setOpen(false)}>
+              <Search size={15} />
+              Cek Kode Tiket
+            </Link>
+            <a
+              href={STAFF_LOGIN_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="v2-btn v2-btn-solid"
+            >
+              <User size={15} />
+              Masuk Akun
+            </a>
+          </div>
+        </header>
+      </div>
+
+      <main id="konten-utama" className="v2-main" tabIndex={-1}>
         <Outlet />
       </main>
-      <Footer />
+
+      <footer className="v2-footer">
+        <div className="v2-container v2-footer-inner">
+          <div>
+            <p className="v2-footer-call">
+              Jangan Takut Lapor, Semua Layanan Gratis! Mari saling menjaga dan mendukung demi menciptakan lingkungan yang aman agar kita bisa bertumbuh dan berkembang bersama.
+            </p>
+            <p className="v2-muted" style={{ marginTop: 10, fontSize: 14 }}>
+              Bantuan darurat: <a href="tel:112">112</a> &middot; Pengurus kota:
+              <a href="tel:081211002200"> 0812-1100-2200</a>
+            </p>
+          </div>
+          <div className="v2-footer-col">
+            <h3>Navigasi</h3>
+            <Link to="/">Buat Laporan</Link>
+            <Link to="/lacak">Pantau Tiket</Link>
+            <Link to="/peta">Peta Aduan</Link>
+            <Link to="/transparansi">Statistik</Link>
+          </div>
+          <div className="v2-footer-col">
+            <h3>Informasi</h3>
+            <Link to="/privasi">Kebijakan Privasi</Link>
+            <Link to="/panduan">Panduan Pengguna</Link>
+            <Link to="/transparansi">Transparansi Publik</Link>
+            <a href={STAFF_LOGIN_URL} target="_blank" rel="noreferrer">
+              Portal Petugas
+            </a>
+          </div>
+        </div>
+        <div className="v2-container v2-footer-bottom">
+          <span>&copy; {new Date().getFullYear()} LaporLingkungan. Dibuat untuk kota yang lebih responsif.</span>
+          <span>
+            <Link to="/privasi">Privasi</Link> &middot; <Link to="/panduan">Panduan</Link>
+          </span>
+        </div>
+      </footer>
     </div>
   );
 }

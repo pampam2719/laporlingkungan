@@ -14,6 +14,7 @@ import {
   db,
   getReportByCode,
   getReportById,
+  getComments,
   getTimeline,
   initDb,
   nextTicketCode,
@@ -96,10 +97,10 @@ const upload = multer({
 });
 
 function uploadPhoto(req, res, next) {
-  upload.single('photo')(req, res, (err) => {
+  upload.array('photo', 3)(req, res, (err) => {
     if (!err) return next();
     const message =
-      err.code === 'LIMIT_FILE_SIZE' ? 'Ukuran foto maksimal 6 MB.' : err.message || 'Gagal mengunggah foto.';
+      err.code === 'LIMIT_FILE_SIZE' ? 'Ukuran tiap foto maksimal 6 MB.' : err.message || 'Gagal mengunggah foto.';
     return res.status(400).json({ error: message });
   });
 }
@@ -253,6 +254,57 @@ function publicUser(user) {
   return rest;
 }
 
+/* --------------------------- data laporan publik --------------------- */
+
+// Nama pelapor disamarkan ("Budi S.") dan nomor telepon tidak pernah ikut
+// keluar, supaya kode tiket yang dibagikan tidak membuka data pribadi warga.
+function maskReporterName(name) {
+  const clean = String(name || '').trim();
+  if (!clean || /^warga anonim$/i.test(clean)) return 'Warga Anonim';
+  const parts = clean.split(/\s+/);
+  return parts.length > 1 ? `${parts[0]} ${parts[1].charAt(0)}.` : parts[0];
+}
+
+function publicReport(report) {
+  if (!report) return null;
+  const { reporter_phone: _phone, technician_phone: _technicianPhone, access_pin_hash: _pin, ...rest } = report;
+  return {
+    ...rest,
+    reporter_name: report.anonymous ? 'Warga Anonim' : maskReporterName(report.reporter_name),
+    anonymous: Boolean(report.anonymous),
+    is_private: Boolean(report.is_private),
+  };
+}
+
+// Laporan "terkunci" hanya menampilkan status kepada pemegang kode tiket.
+// Judul, isi, lokasi, foto, dan timeline tetap tertutup untuk publik.
+function lockedReport(report) {
+  return {
+    ticket_code: report.ticket_code,
+    status: report.status,
+    urgency: report.urgency,
+    sla: slaFor(report),
+    is_private: true,
+  };
+}
+
+function ratingFor(reportId) {
+  return db.prepare('SELECT score, comment, created_at FROM report_ratings WHERE report_id = ?').get(reportId) ?? null;
+}
+
+function ratingSummary() {
+  const row = db.prepare('SELECT COUNT(*) AS count, AVG(score) AS average FROM report_ratings').get();
+  return { count: row.count || 0, average: row.average ? Math.round(row.average * 10) / 10 : null };
+}
+
+function medianMinutes(values) {
+  const clean = values.filter((value) => Number.isFinite(value) && value >= 0).sort((a, b) => a - b);
+  if (!clean.length) return null;
+  const middle = Math.floor(clean.length / 2);
+  const ms = clean.length % 2 ? clean[middle] : (clean[middle - 1] + clean[middle]) / 2;
+  return Math.round(ms / 60_000);
+}
+
 /* ------------------------------ meta & public ------------------------- */
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
@@ -284,6 +336,11 @@ app.get('/api/meta', (_req, res) => {
     categories: CATEGORIES,
     urgencies: URGENCIES,
     statuses: STATUS_KEYS.map((key) => ({ key, ...STATUS[key] })),
+    kinds: [
+      { key: 'keluhan', label: 'Keluhan Lapangan' },
+      { key: 'usulan', label: 'Usulan Perbaikan' },
+      { key: 'informasi', label: 'Tanya Layanan' },
+    ],
     sla: SLA_HOURS,
   });
 });
@@ -295,7 +352,7 @@ app.get('/api/public/stats', (_req, res) => {
 app.get('/api/public/reports', (req, res) => {
   const { status, category } = req.query;
   const limit = Math.min(Number(req.query.limit) || 12, 50);
-  const where = [];
+  const where = ['r.is_private = 0'];
   const params = [];
   if (status && STATUS_KEYS.includes(status)) {
     where.push('r.status = ?');
@@ -318,7 +375,7 @@ app.get('/api/public/reports', (req, res) => {
        LIMIT ?`
     )
     .all(...params, limit);
-  res.json({ reports: rows.map((row) => ({ ...row })), stats: publicStats() });
+  res.json({ reports: rows.map((row) => publicReport(row)), stats: publicStats() });
 });
 
 // Kandidat serupa untuk formulir warga. Hanya membaca data yang sudah ada,
@@ -356,7 +413,170 @@ app.get('/api/public/track/:code', (req, res) => {
   if (!report) {
     return res.status(404).json({ error: 'Kode tiket tidak ditemukan. Periksa kembali kode laporan Anda.' });
   }
-  res.json({ report: { ...report, sla: slaFor(report) }, timeline: getTimeline(report.id) });
+  if (report.is_private) {
+    return res.json({ locked: true, report: lockedReport(report), timeline: [], rating: null });
+  }
+  res.json({
+    report: publicReport({ ...report, sla: slaFor(report) }),
+    timeline: getTimeline(report.id),
+    rating: ratingFor(report.id),
+  });
+});
+
+// Buka laporan terkunci dengan PIN akses (hanya pemegang kode tiket).
+app.post('/api/public/track/:code/unlock', (req, res) => {
+  const report = getReportByCode(req.params.code);
+  if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
+  if (!report.is_private) return res.status(400).json({ error: 'Laporan ini tidak terkunci.' });
+  const pin = String(req.body?.pin || '').trim();
+  if (!report.access_pin_hash || !bcrypt.compareSync(pin, report.access_pin_hash)) {
+    return res.status(403).json({ error: 'PIN akses tidak valid.' });
+  }
+  return res.json({
+    report: publicReport({ ...report, sla: slaFor(report) }),
+    timeline: getTimeline(report.id),
+    rating: ratingFor(report.id),
+  });
+});
+
+// Komentar dua arah pada laporan publik. Laporan terkunci hanya menerima
+// komentar setelah PIN akses diverifikasi.
+app.get('/api/public/reports/:code/comments', (req, res) => {
+  const report = getReportByCode(req.params.code);
+  if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
+  if (report.is_private) {
+    const pin = String(req.query?.pin || '').trim();
+    if (!report.access_pin_hash || !bcrypt.compareSync(pin, report.access_pin_hash)) {
+      return res.status(403).json({ error: 'PIN akses diperlukan untuk laporan terkunci.' });
+    }
+  }
+  res.json({ comments: getComments(report.id) });
+});
+
+app.post('/api/public/reports/:code/comments', (req, res) => {
+  const report = getReportByCode(req.params.code);
+  if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
+  if (report.is_private) {
+    const pin = String(req.body?.pin || '').trim();
+    if (!report.access_pin_hash || !bcrypt.compareSync(pin, report.access_pin_hash)) {
+      return res.status(403).json({ error: 'PIN akses tidak valid.' });
+    }
+  }
+  const authorName = String(req.body?.authorName || 'Warga').trim() || 'Warga';
+  const body = String(req.body?.body || '').trim();
+  if (body.length < 2 || body.length > 500) {
+    return res.status(400).json({ error: 'Komentar harus berisi 2-500 karakter.' });
+  }
+  const commentId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO report_comments (comment_id, report_id, author_type, author_name, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(commentId, report.id, 'warga', authorName, body, now);
+  enqueueOutbox('comment:added', {
+    ticket_code: report.ticket_code,
+    comment: { comment_id: commentId, author_type: 'warga', author_name: authorName, body, created_at: now },
+  });
+  publish(getReportById(report.id), 'report:update');
+  res.status(201).json({ ok: true, comment_id: commentId });
+});
+
+// Penilaian kepuasan warga setelah laporan selesai. Satu tiket punya satu
+// penilaian (bisa diperbarui), dan hasilnya ikut disinkronkan ke portal pasangan.
+app.post('/api/public/reports/:code/rating', (req, res) => {
+  const report = getReportByCode(req.params.code);
+  if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
+  if (report.merged_into) {
+    return res.status(400).json({ error: `Laporan ini sudah digabungkan ke ${report.merged_into}.` });
+  }
+  if (report.status !== 'selesai') {
+    return res.status(400).json({ error: 'Penilaian kepuasan hanya bisa diberikan setelah laporan selesai.' });
+  }
+
+  const score = Number(req.body?.score);
+  if (!Number.isInteger(score) || score < 1 || score > 5) {
+    return res.status(400).json({ error: 'Nilai kepuasan harus bilangan bulat 1 sampai 5.' });
+  }
+  const comment = String(req.body?.comment || '').trim().slice(0, 500) || null;
+  const createdAt = new Date().toISOString();
+
+  db.prepare(
+    'INSERT OR REPLACE INTO report_ratings (report_id, score, comment, created_at) VALUES (?, ?, ?, ?)'
+  ).run(report.id, score, comment, createdAt);
+
+  const rating = { score, comment, created_at: createdAt };
+  addLog({
+    reportId: report.id,
+    actorName: 'Warga',
+    action: 'Penilaian warga',
+    note: `Kepuasan ${score}/5${comment ? ` — ${comment}` : '.'}`,
+  });
+  enqueueOutbox('rating:added', { ticket_code: report.ticket_code, rating });
+  publish(getReportById(report.id));
+  res.status(201).json({ ok: true, ticketCode: report.ticket_code, rating });
+});
+
+// Ringkasan akuntabilitas untuk halaman transparansi publik: kepatuhan SLA,
+// median waktu verifikasi/perbaikan, tren 6 bulan, dan penilaian warga.
+app.get('/api/public/transparency', (_req, res) => {
+  const now = Date.now();
+  const rows = db.prepare('SELECT * FROM reports').all();
+  const tracked = rows.map((row) => withSla(row, now));
+  const done = rows.filter((row) => row.status === 'selesai');
+  const onTime = done.filter((row) => slaFor(row, now)?.state === 'selesai-tepat').length;
+  const lateActive = tracked.filter((row) => !row.is_private && row.sla?.state === 'terlambat');
+
+  const verifyDurations = rows
+    .filter((row) => row.verified_at)
+    .map((row) => new Date(row.verified_at).getTime() - new Date(row.created_at).getTime());
+  const repairDurations = done
+    .filter((row) => row.completed_at)
+    .map((row) => new Date(row.completed_at).getTime() - new Date(row.created_at).getTime());
+
+  const monthly = [];
+  for (let offset = 5; offset >= 0; offset -= 1) {
+    const date = new Date();
+    date.setDate(1);
+    date.setMonth(date.getMonth() - offset);
+    date.setHours(0, 0, 0, 0);
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    const inMonth = rows.filter((row) => String(row.created_at).slice(0, 7) === key);
+    monthly.push({
+      month: key,
+      total: inMonth.length,
+      selesai: inMonth.filter((row) => row.status === 'selesai').length,
+    });
+  }
+
+  res.json({
+    stats: publicStats(),
+    kepatuhan: done.length ? Math.round((onTime / done.length) * 100) : null,
+    sla: { selesaiTepat: onTime, selesaiTerlambat: done.length - onTime, aktifTerlambat: lateActive.length },
+    median: {
+      verifikasiMenit: medianMinutes(verifyDurations),
+      perbaikanMenit: medianMinutes(repairDurations),
+    },
+    rating: ratingSummary(),
+    monthly,
+    byCategory: CATEGORIES.map((category) => {
+      const inCategory = rows.filter((row) => row.category === category);
+      return {
+        category,
+        total: inCategory.length,
+        selesai: inCategory.filter((row) => row.status === 'selesai').length,
+      };
+    }),
+    terlambat: lateActive
+      .sort((a, b) => a.sla.remainingMs - b.sla.remainingMs)
+      .slice(0, 6)
+      .map((row) => ({
+        ticket_code: row.ticket_code,
+        title: row.title,
+        category: row.category,
+        urgency: row.urgency,
+        status: row.status,
+        sla: row.sla,
+      })),
+  });
 });
 
 // Tolak lebih dulu sebelum multer menulis file, agar API petugas tidak
@@ -380,21 +600,56 @@ app.post('/api/reports', wargaOnly, uploadPhoto, (req, res) => {
   if (title.length < 5) return res.status(400).json({ error: 'Judul kerusakan minimal 5 karakter.' });
   if (!CATEGORIES.includes(category)) return res.status(400).json({ error: 'Kategori fasilitas tidak valid.' });
   if (!URGENCIES.includes(urgency)) return res.status(400).json({ error: 'Tingkat urgensi tidak valid.' });
-  if (locationName.length < 4) return res.status(400).json({ error: 'Detail lokasi wajib diisi (nama jalan/blok/gedung).' });
-  if (!req.file) return res.status(400).json({ error: 'Foto bukti kerusakan wajib diunggah.' });
+  if (locationName.length < 4) return res.status(400).json({ error: 'Detail lokasi wajib diisi (nama jalan/gedung).' });
+  if (!req.files || !req.files.length) return res.status(400).json({ error: 'Foto bukti kerusakan wajib diunggah.' });
   if (reporterPhone && !/^[0-9+()\-\s]{8,20}$/.test(reporterPhone)) {
     return res.status(400).json({ error: 'Nomor kontak/WhatsApp tidak valid.' });
   }
 
+  const kind = String(body.kind || 'keluhan').trim();
+  if (!['keluhan', 'usulan', 'informasi'].includes(kind)) {
+    return res.status(400).json({ error: 'Jenis laporan tidak valid.' });
+  }
+
+  const flag = (value, fallback) => {
+    if (value === undefined || value === null || value === '') return fallback;
+    return ['1', 'true', 'on', 'ya'].includes(String(value).toLowerCase()) ? 1 : 0;
+  };
+  const anonymous = flag(body.anonymous, 1);
+  const isPrivate = flag(body.is_private, 0);
+
+  let accessPinHash = null;
+  if (isPrivate) {
+    const pin = String(body.accessPin || body.access_pin || '').trim();
+    if (!/^[0-9]{4,6}$/.test(pin)) {
+      return res.status(400).json({ error: 'Laporan terkunci wajib memiliki PIN akses 4-6 digit.' });
+    }
+    accessPinHash = bcrypt.hashSync(pin, 10);
+  }
+
+  let incidentAt = null;
+  const incidentRaw = String(body.incidentAt || body.incident_at || '').trim();
+  if (incidentRaw) {
+    const when = new Date(incidentRaw);
+    if (Number.isNaN(when.getTime())) {
+      return res.status(400).json({ error: 'Waktu kejadian tidak valid.' });
+    }
+    if (when.getTime() > Date.now() + 3_600_000) {
+      return res.status(400).json({ error: 'Waktu kejadian tidak boleh di masa depan.' });
+    }
+    incidentAt = when.toISOString();
+  }
+
   const now = new Date().toISOString();
   const ticketCode = nextTicketCode();
-  const photoPath = `/uploads/${req.file.filename}`;
+  const photoPath = req.files.map((file) => `/uploads/${file.filename}`).join(',');
 
   const result = db
     .prepare(
       `INSERT INTO reports (ticket_code, reporter_name, reporter_phone, title, description, category,
-        location_name, location_detail, urgency, status, photo_before, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'menunggu', ?, ?, ?)`
+        location_name, location_detail, urgency, status, photo_before, kind, incident_at, anonymous, is_private,
+        access_pin_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'menunggu', ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       ticketCode,
@@ -407,6 +662,11 @@ app.post('/api/reports', wargaOnly, uploadPhoto, (req, res) => {
       locationDetail || null,
       urgency,
       photoPath,
+      kind,
+      incidentAt,
+      anonymous,
+      isPrivate,
+      accessPinHash,
       now,
       now
     );
@@ -468,7 +728,7 @@ app.post('/api/auth/login', (req, res) => {
     return res.status(401).json({ error: 'Email atau password salah.' });
   }
   if (!user.is_active) {
-    return res.status(403).json({ error: 'Akun ini sudah dinonaktifkan. Hubungi admin wilayah.' });
+    return res.status(403).json({ error: 'Akun ini sudah dinonaktifkan. Hubungi admin kota.' });
   }
   createSession(res, user.id);
   res.json({ user: publicUser(user) });
@@ -588,6 +848,32 @@ adminRouter.get('/reports', (req, res) => {
   });
 });
 
+adminRouter.get('/reports/:id/comments', (req, res) => {
+  const report = getReportById(Number(req.params.id));
+  if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+  res.json({ comments: getComments(report.id) });
+});
+
+adminRouter.post('/reports/:id/comments', (req, res) => {
+  const report = getReportById(Number(req.params.id));
+  if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+  const body = String(req.body?.body || '').trim();
+  if (body.length < 2 || body.length > 500) {
+    return res.status(400).json({ error: 'Komentar harus berisi 2-500 karakter.' });
+  }
+  const commentId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO report_comments (comment_id, report_id, author_type, author_name, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(commentId, report.id, 'petugas', req.user.name, body, now);
+  enqueueOutbox('comment:added', {
+    ticket_code: report.ticket_code,
+    comment: { comment_id: commentId, author_type: 'petugas', author_name: req.user.name, body, created_at: now },
+  });
+  publish(getReportById(report.id), 'report:update');
+  res.status(201).json({ ok: true, comment_id: commentId });
+});
+
 adminRouter.get('/reports/:id', (req, res) => {
   const report = getReportById(Number(req.params.id));
   if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
@@ -679,7 +965,7 @@ adminRouter.patch('/reports/:id', (req, res) => {
       updates.push('verified_at = ?');
       params.push(now);
       logAction = 'Laporan diverifikasi';
-      logNote = 'Laporan dinyatakan valid oleh pengurus wilayah.';
+      logNote = 'Laporan dinyatakan valid oleh pengurus kota.';
     } else if (status === 'menunggu') {
       if (report.status !== 'ditolak') return res.status(400).json({ error: 'Laporan hanya bisa dibuka kembali dari status ditolak.' });
       updates.push('rejection_reason = NULL', 'verified_at = NULL');
@@ -1112,12 +1398,12 @@ techRouter.post('/reports/:id/complete', loadOwnReport, uploadPhoto, (req, res) 
   if (!['dikerjakan', 'diterima'].includes(report.status)) {
     return res.status(400).json({ error: 'Laporan ini tidak sedang dalam pengerjaan.' });
   }
-  if (!req.file) return res.status(400).json({ error: 'Foto bukti setelah perbaikan wajib diunggah.' });
+  if (!req.files || !req.files.length) return res.status(400).json({ error: 'Foto bukti setelah perbaikan wajib diunggah.' });
   const note = String(req.body?.note || '').trim();
   if (note.length < 5) return res.status(400).json({ error: 'Catatan tindakan perbaikan minimal 5 karakter.' });
 
   const now = new Date().toISOString();
-  const photoAfter = `/uploads/${req.file.filename}`;
+  const photoAfter = `/uploads/${req.files[0].filename}`;
   db.prepare(
     `UPDATE reports SET status = 'selesai', photo_after = ?, technician_note = ?, completed_at = ?, updated_at = ?
      WHERE id = ?`
@@ -1168,6 +1454,11 @@ const REPORT_FIELDS = [
   'completed_at',
   'escalated_at',
   'merged_into',
+  'kind',
+  'incident_at',
+  'anonymous',
+  'is_private',
+  'access_pin_hash',
 ];
 
 function enqueueOutbox(event, payload) {
@@ -1312,6 +1603,47 @@ function applyRemoteSupport({ ticket_code: ticketCode, support } = {}) {
   return target.id;
 }
 
+// Komentar yang datang dari portal pasangan (idempoten berdasarkan comment_id).
+function applyRemoteComment({ ticket_code: ticketCode, comment } = {}) {
+  if (!ticketCode || !comment?.comment_id) throw new Error('Payload komentar tidak lengkap.');
+  const report = getReportByCode(ticketCode);
+  if (!report) throw new Error(`Laporan ${ticketCode} belum ada saat komentar diterima.`);
+  db.prepare(
+    'INSERT OR IGNORE INTO report_comments (comment_id, report_id, author_type, author_name, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(
+    comment.comment_id,
+    report.id,
+    comment.author_type || 'warga',
+    comment.author_name || 'Warga',
+    comment.body || '',
+    comment.created_at || new Date().toISOString()
+  );
+  publish(getReportById(report.id), 'report:update');
+  return report.id;
+}
+
+// Penilaian yang datang dari portal pasangan. Bila laporan sudah digabungkan,
+// penilaian ditempel ke laporan utama agar kedua portal menampilkan angka sama.
+function applyRemoteRating({ ticket_code: ticketCode, rating } = {}) {
+  if (!ticketCode || !rating) throw new Error('Payload rating tidak lengkap.');
+  const report = getReportByCode(ticketCode);
+  if (!report) throw new Error(`Laporan ${ticketCode} belum ada saat rating diterima.`);
+  const destination = report.merged_into ? getReportByCode(report.merged_into) : null;
+  const target = destination || report;
+
+  db.prepare(
+    'INSERT OR REPLACE INTO report_ratings (report_id, score, comment, created_at) VALUES (?, ?, ?, ?)'
+  ).run(
+    target.id,
+    Number(rating.score) || 0,
+    rating.comment ?? null,
+    rating.created_at || new Date().toISOString()
+  );
+
+  publish(getReportById(target.id), 'report:update');
+  return target.id;
+}
+
 // Pindahkan dukungan saat laporan digabungkan di portal pasangan (idempoten).
 function applyRemoteMerge({ duplicate, target } = {}) {
   const source = getReportByCode(duplicate);
@@ -1345,7 +1677,7 @@ app.post('/internal/sync', (req, res) => {
     return res.status(403).json({ error: 'Token sinkronisasi tidak valid.' });
   }
   const { event, payload } = req.body || {};
-  if (!['report:created', 'report:changed', 'report:deleted', 'support:added', 'report:merged'].includes(event)) {
+  if (!['report:created', 'report:changed', 'report:deleted', 'support:added', 'report:merged', 'rating:added', 'comment:added'].includes(event)) {
     return res.status(400).json({ error: 'Event sinkronisasi tidak dikenal.' });
   }
   try {
@@ -1355,6 +1687,14 @@ app.post('/internal/sync', (req, res) => {
     }
     if (event === 'report:merged') {
       applyRemoteMerge(payload || {});
+      return res.json({ ok: true });
+    }
+    if (event === 'rating:added') {
+      applyRemoteRating(payload || {});
+      return res.json({ ok: true });
+    }
+    if (event === 'comment:added') {
+      applyRemoteComment(payload || {});
       return res.json({ ok: true });
     }
     if (event === 'report:deleted') {
@@ -1402,7 +1742,7 @@ function sweepSlaEscalations() {
       reportId: report.id,
       actorName: 'Sistem SLA',
       action: 'Eskalasi otomatis',
-      note: `Tenggat penanganan ${sla.windowHours} jam terlewat ${lateMinutes} menit. Laporan perlu ditindaklanjuti pengurus wilayah.`,
+      note: `Tenggat penanganan ${sla.windowHours} jam terlewat ${lateMinutes} menit. Laporan perlu ditindaklanjuti pengurus kota.`,
       at,
     });
 

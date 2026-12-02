@@ -1,397 +1,268 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '@shared/api.js';
-import { useLiveUpdates } from '@shared/hooks/useLiveUpdates.js';
-import { CATEGORIES, timeAgo } from '@shared/lib/format.js';
-import { STAFF_LOGIN_URL } from '@shared/lib/urls.js';
-import {
-  EmptyState,
-  LivePill,
-  LoadingCard,
-  PhotoCompare,
-  StatCard,
-  StatusBadge,
-  UrgencyBadge,
-} from '@shared/components/ui.jsx';
 import {
   ArrowRight,
-  Building,
-  Camera,
   CheckCircle,
   Clock,
   Inbox,
-  Lamp,
+  Loader,
   MapPin,
-  Road,
   Search,
   ShieldCheck,
-  Ticket,
-  User,
-  Water,
-  Wrench,
 } from '@shared/components/icons.jsx';
+import QuickReportForm from '../components/QuickReportForm.jsx';
+import { statusMeta, slaMeta, timeAgo } from '@shared/lib/format.js';
+import { useLiveUpdates } from '@shared/hooks/useLiveUpdates.js';
 
-const CATEGORY_ICONS = {
-  Penerangan: Lamp,
-  'Jalan & Trotoar': Road,
-  'Drainase & Kebersihan': Water,
-  'Gedung & Fasilitas Umum': Building,
-};
-
-const STATUS_FILTERS = [
-  { key: '', label: 'Semua laporan' },
-  { key: 'menunggu', label: 'Menunggu' },
-  { key: 'dikerjakan', label: 'Dikerjakan' },
-  { key: 'diterima', label: 'Diterima' },
-  { key: 'selesai', label: 'Selesai' },
-  { key: 'ditolak', label: 'Ditolak' },
+const STEPS = [
+  {
+    n: '01',
+    title: 'Penerimaan & Validasi Sistem',
+    body: 'Laporan diterima otomatis dan diverifikasi petugas dalam 1x24 jam.',
+    time: 'Otomatis & verifikasi 1x24 jam',
+  },
+  {
+    n: '02',
+    title: 'Penugasan Tim Lapangan',
+    body: 'Diteruskan ke unit teknis terkait sesuai sektor layanan.',
+    time: '2-3 hari kerja',
+  },
+  {
+    n: '03',
+    title: 'Eksekusi & Bukti Penanganan',
+    body: 'Petugas mengunggah foto sebelum & sesudah perbaikan.',
+    time: 'Sesuai jadwal tindak lanjut',
+  },
+  {
+    n: '04',
+    title: 'Konfirmasi Pelapor & Selesai',
+    body: 'Pelapor memberi rating kepuasan atas hasil kerja.',
+    time: 'Setelah bukti diunggah',
+  },
 ];
 
-function ReportCard({ report }) {
-  const CategoryIcon = CATEGORY_ICONS[report.category] || Building;
-  return (
-    <article className="report-card">
-      <div className="report-media">
-        <PhotoCompare before={report.photo_before} after={report.photo_after} compact />
-        <span className="report-status">
-          <StatusBadge status={report.status} short />
-        </span>
-        <span className="report-category">
-          <CategoryIcon size={14} />
-          {report.category}
-        </span>
-      </div>
-      <div className="report-body">
-        <div className="report-meta">
-          <span className="ticket-code">{report.ticket_code}</span>
-          <span className="meta-dot" />
-          <span className="meta-muted">{timeAgo(report.created_at)}</span>
-        </div>
-        <h3 className="report-title">{report.title}</h3>
-        <p className="report-location">
-          <MapPin size={15} />
-          <span>{report.location_name}</span>
-        </p>
-        <div className="report-foot">
-          <UrgencyBadge urgency={report.urgency} />
-          {report.support_count > 0 && (
-            <span className="tech-chip support-chip">
-              <User size={14} /> {report.support_count} juga mengalami
-            </span>
-          )}
-          {report.technician_name ? (
-            <span className="tech-chip">
-              <Wrench size={14} /> {report.technician_name}
-            </span>
-          ) : (
-            <span className="tech-chip tech-chip-muted">
-              <Clock size={14} /> Belum ditugaskan
-            </span>
-          )}
-          <Link className="card-link" to={`/lacak?ticket=${encodeURIComponent(report.ticket_code)}`}>
-            Lacak <ArrowRight size={14} />
-          </Link>
-        </div>
-      </div>
-    </article>
-  );
+function formatMinutes(value) {
+  if (value === null || value === undefined) return '—';
+  if (value < 60) return `${value} mnt`;
+  const hours = Math.round(value / 60);
+  if (hours < 24) return `${hours} jam`;
+  return `${Math.round(hours / 24)} hari`;
 }
 
 export default function Home() {
-  const [reports, setReports] = useState([]);
-  const [stats, setStats] = useState(null);
-  const [status, setStatus] = useState('');
-  const [category, setCategory] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [ticketInput, setTicketInput] = useState('');
   const navigate = useNavigate();
+  const [summary, setSummary] = useState(null);
+  const [recent, setRecent] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [trackCode, setTrackCode] = useState('');
 
-  const load = useCallback(
-    async (showSpinner = false) => {
-      if (showSpinner) setLoading(true);
-      try {
-        const data = await api.reports({ status, category, limit: 9 });
-        setReports(data.reports);
-        setStats(data.stats);
-        setError('');
-      } catch (err) {
-        setError(err.message);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [status, category]
-  );
-
-  useEffect(() => {
-    load(true);
-  }, [load]);
-
-  const connected = useLiveUpdates(
-    useCallback(() => {
-      load(false);
-    }, [load])
-  );
-
-  function submitTrack(event) {
-    event.preventDefault();
-    const code = ticketInput.trim();
-    if (!code) return;
-    navigate(`/lacak?ticket=${encodeURIComponent(code)}`);
+  async function load() {
+    try {
+      const [transparency, reports] = await Promise.all([
+        api.transparency(),
+        api.reports({ limit: 3 }),
+      ]);
+      setSummary(transparency);
+      setRecent(reports.reports || []);
+    } catch (error) {
+      console.error(error);
+    } finally {
+      setLoading(false);
+    }
   }
 
+  useEffect(() => {
+    load();
+  }, []);
+
+  useLiveUpdates(() => load());
+
+  const stats = summary?.stats || { total: 0, selesai: 0, proses: 0 };
+  const completionRate = stats.total
+    ? Math.round((stats.selesai / stats.total) * 100)
+    : 0;
+
   return (
-    <div className="home">
-      <section className="hero">
-        <div className="hero-glow" aria-hidden="true" />
-        <div className="container hero-grid">
-          <div className="hero-copy">
-            <span className="eyebrow">
-              <span className="live-dot" />
-              Portal Warga RW 07 • pembaruan real-time
+    <>
+      <section className="v2-hero">
+        <div className="v2-container v2-hero-grid">
+          <div className="v2-hero-left">
+            <span className="v2-badge-soft">
+              <ShieldCheck size={14} />
+              100% Aman, Rahasia &amp; Tanpa Biaya
             </span>
-            <h1>
-              Fasilitas lingkungan rusak?
-              <span> Laporkan, pantau sampai tuntas.</span>
-            </h1>
-            <p className="hero-lead">
-              Satu kanal terpusat untuk melaporkan lampu jalan mati, jalan berlubang, saluran tersumbat, hingga
-              fasilitas umum rusak. Setiap laporan diverifikasi pengurus, ditugaskan ke teknisi, dan dibuktikan dengan
-              foto sebelum–sesudah.
+            <h1 className="v2-h1">Jangan Takut Lapor, Semua Layanan Gratis!</h1>
+            <p className="v2-lead">
+              Suara Anda sangat berarti. Mari kita saling menjaga dan mendukung demi menciptakan
+              lingkungan yang aman agar kita bisa bertumbuh dan berkembang bersama.
             </p>
-            <div className="hero-actions">
-              <Link to="/lapor" className="btn btn-emerald btn-lg">
-                <Camera size={18} /> Buat Laporan Baru
-              </Link>
-              <Link to="/lacak" className="btn btn-ghost-light btn-lg">
-                <Search size={18} /> Lacak Laporan
-              </Link>
-            </div>
-            <ul className="hero-points">
+            <ul className="v2-assurances">
               <li>
-                <CheckCircle size={16} /> Tanpa registrasi untuk warga
+                <CheckCircle size={18} />
+                Identitas terlindungi (opsi samaran &amp; rahasia)
               </li>
               <li>
-                <CheckCircle size={16} /> Kode tiket otomatis
+                <CheckCircle size={18} />
+                Tanpa pungutan biaya dari awal hingga tuntas
               </li>
               <li>
-                <CheckCircle size={16} /> Bukti perbaikan transparan
+                <CheckCircle size={18} />
+                Dipantau transparan hingga selesai
               </li>
             </ul>
-          </div>
 
-          <div className="hero-card">
-            <div className="hero-card-head">
-              <span className="hero-card-icon">
-                <Ticket size={20} />
-              </span>
-              <div>
-                <h3>Lacak laporan Anda</h3>
-                <p>Masukkan kode tiket yang diterima saat melapor.</p>
-              </div>
-            </div>
-            <form className="track-mini" onSubmit={submitTrack}>
-              <label className="sr-only" htmlFor="hero-ticket">
-                Kode tiket
-              </label>
-              <input
-                id="hero-ticket"
-                value={ticketInput}
-                onChange={(event) => setTicketInput(event.target.value)}
-                placeholder="#LPR-2026-004"
-                autoComplete="off"
-              />
-              <button type="submit" className="btn btn-emerald">
-                Lacak
-              </button>
-            </form>
-            <div className="hero-card-foot">
-              <span>Contoh kode demo:</span>
-              <button type="button" className="link-btn" onClick={() => setTicketInput('#LPR-2026-001')}>
-                #LPR-2026-001
-              </button>
-              <button type="button" className="link-btn" onClick={() => setTicketInput('#LPR-2026-004')}>
-                #LPR-2026-004
-              </button>
-            </div>
-            <div className="hero-card-stats">
-              <div>
-                <strong>{stats ? stats.total : '—'}</strong>
-                <span>Laporan masuk</span>
-              </div>
-              <div>
-                <strong>{stats ? stats.selesai : '—'}</strong>
-                <span>Selesai diperbaiki</span>
-              </div>
-              <div>
-                <strong>{stats ? stats.proses : '—'}</strong>
-                <span>Sedang diproses</span>
+            <div className="v2-mini-track">
+              <label htmlFor="quick-track">Lacak Status Cepat</label>
+              <div className="v2-mini-track-row">
+                <input
+                  id="quick-track"
+                  type="text"
+                  value={trackCode}
+                  onChange={(event) => setTrackCode(event.target.value)}
+                  placeholder="Masukkan kode tiket, mis. #LPR-2026-007"
+                />
+                <button
+                  type="button"
+                  className="v2-btn v2-btn-accent"
+                  onClick={() => {
+                    if (trackCode.trim()) {
+                      navigate(`/lacak?ticket=${encodeURIComponent(trackCode.trim())}`);
+                    }
+                  }}
+                >
+                  <ArrowRight size={16} />
+                </button>
               </div>
             </div>
           </div>
-        </div>
 
-        <div className="container hero-stats">
-          <StatCard
-            label="Total Laporan Masuk"
-            value={stats ? stats.total : '—'}
-            tone="navy"
-            hint="Seluruh laporan warga yang tercatat di sistem"
-            icon={<Inbox size={18} />}
-          />
-          <StatCard
-            label="Sedang Diproses"
-            value={stats ? stats.proses : '—'}
-            tone="blue"
-            hint="Diterima & sedang dikerjakan teknisi"
-            icon={<Wrench size={18} />}
-          />
-          <StatCard
-            label="Selesai Diperbaiki"
-            value={stats ? stats.selesai : '—'}
-            tone="emerald"
-            hint="Sudah diverifikasi lengkap dengan bukti foto"
-            icon={<CheckCircle size={18} />}
-          />
+          <div id="form-laporan">
+            <QuickReportForm />
+          </div>
         </div>
       </section>
 
-      <section className="section feed-section">
-        <div className="container">
-          <div className="section-head">
-            <div>
-              <span className="eyebrow eyebrow-light">Transparansi publik</span>
-              <h2>Laporan warga terkini</h2>
-              <p>Setiap perubahan status oleh pengurus dan teknisi langsung tampil di feed ini.</p>
-            </div>
-            <LivePill connected={connected} />
+      <section className="v2-section">
+        <div className="v2-container">
+          <div className="v2-section-head">
+            <span className="v2-eyebrow">Alur Penanganan</span>
+            <h2 className="v2-h2">Bagaimana Laporanmu Diproses?</h2>
+            <p className="v2-sub">
+              Setiap laporan melewati empat tahap yang transparan, dengan estimasi waktu yang jelas.
+            </p>
           </div>
-
-          <div className="feed-toolbar">
-            <div className="chip-group" role="group" aria-label="Filter status">
-              {STATUS_FILTERS.map((item) => (
-                <button
-                  key={item.key || 'all'}
-                  type="button"
-                  className={`chip ${status === item.key ? 'is-active' : ''}`}
-                  onClick={() => setStatus(item.key)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <label className="select-inline">
-              <span className="sr-only">Filter kategori</span>
-              <select value={category} onChange={(event) => setCategory(event.target.value)}>
-                <option value="">Semua kategori</option>
-                {CATEGORIES.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
-            </label>
+          <div className="v2-bento">
+            {STEPS.map((step) => (
+              <article key={step.n} className="v2-bento-card">
+                <span className="v2-bento-number" aria-hidden="true">
+                  {step.n}
+                </span>
+                <span className="v2-time-badge">
+                  <Clock size={12} />
+                  {step.time}
+                </span>
+                <h3>{step.title}</h3>
+                <p>{step.body}</p>
+              </article>
+            ))}
           </div>
+        </div>
+      </section>
 
-          {error && <div className="alert alert-error">{error}</div>}
+      <section className="v2-section" id="transparansi">
+        <div className="v2-container">
+          <div className="v2-section-head">
+            <span className="v2-eyebrow">Transparansi Publik</span>
+            <h2 className="v2-h2">Kinerja Layanan Kota</h2>
+            <p className="v2-sub">
+              Data dihitung langsung dari database, tanpa rekap manual.
+            </p>
+          </div>
 
           {loading ? (
-            <LoadingCard text="Memuat laporan warga…" />
-          ) : reports.length === 0 ? (
-            <EmptyState
-              title="Belum ada laporan pada filter ini"
-              text="Coba ubah filter status atau kategori untuk melihat laporan lainnya."
-            />
+            <div className="v2-loading">
+              <Loader size={16} className="v2-spin" />
+              Memuat statistik...
+            </div>
           ) : (
-            <div className="report-grid">
-              {reports.map((report) => (
-                <ReportCard key={report.id} report={report} />
-              ))}
-            </div>
+            <>
+              <div className="v2-metrics">
+                <div className="v2-metric">
+                  <span className="v2-metric-label">Total Aduan Masuk</span>
+                  <span className="v2-metric-value">{stats.total}</span>
+                  <small>Seluruh laporan yang diterima</small>
+                </div>
+                <div className="v2-metric">
+                  <span className="v2-metric-label">Rata-rata Waktu Respons</span>
+                  <span className="v2-metric-value">
+                    {formatMinutes(summary?.median?.perbaikanMenit ?? null)}
+                  </span>
+                  <small>Median waktu perbaikan</small>
+                </div>
+                <div className="v2-metric">
+                  <span className="v2-metric-label">Persentase Selesai</span>
+                  <span className="v2-metric-value">{completionRate}%</span>
+                  <small>{stats.selesai} dari {stats.total} laporan tuntas</small>
+                </div>
+              </div>
+
+              <div className="v2-section-head" style={{ marginTop: 24, marginBottom: 12 }}>
+                <h2 className="v2-h2" style={{ fontSize: 22 }}>
+                  Laporan Terbaru yang Sedang Ditangani
+                </h2>
+              </div>
+
+              {recent.length === 0 ? (
+                <div className="v2-empty">Belum ada laporan publik yang ditampilkan.</div>
+              ) : (
+                <div className="v2-feed-grid">
+                  {recent.map((report) => (
+                    <Link
+                      key={report.ticket_code}
+                      to={`/laporan/${encodeURIComponent(report.ticket_code)}`}
+                      className="v2-feed-card"
+                    >
+                      <div className="v2-feed-top">
+                        <span className={`tag tag-${statusMeta(report.status).tone}`}>
+                          {statusMeta(report.status).short}
+                        </span>
+                        <span className="v2-muted" style={{ fontSize: 12 }}>
+                          {report.category}
+                        </span>
+                      </div>
+                      <h3>{report.title}</h3>
+                      <div className="v2-feed-meta">
+                        <span>
+                          <MapPin size={12} />
+                          {report.location_name}
+                        </span>
+                        <span>
+                          <Clock size={12} />
+                          {timeAgo(report.created_at)}
+                        </span>
+                      </div>
+                      <div className="v2-feed-foot">
+                        <span>{report.ticket_code}</span>
+                        <span>
+                          Lihat bukti <ArrowRight size={13} />
+                        </span>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              )}
+
+              <div style={{ marginTop: 18 }}>
+                <Link to="/transparansi" className="v2-btn v2-btn-outline">
+                  <Inbox size={15} />
+                  Lihat statistik lengkap
+                </Link>
+              </div>
+            </>
           )}
-
-          <div className="feed-footer">
-            <p>
-              Menemukan kerusakan baru? Bantu lingkungan dengan melaporkannya — hanya butuh satu menit dan satu foto.
-            </p>
-            <Link to="/lapor" className="btn btn-navy">
-              <Camera size={17} /> Laporkan kerusakan
-            </Link>
-          </div>
         </div>
       </section>
-
-      <section className="section how-section">
-        <div className="container">
-          <div className="section-head centered">
-            <div>
-              <span className="eyebrow eyebrow-light">Alur penanganan</span>
-              <h2>Dari laporan warga menjadi fasilitas yang berfungsi</h2>
-              <p>Tiga langkah sederhana, semuanya tercatat dan dapat dilacak kapan saja.</p>
-            </div>
-          </div>
-          <div className="how-grid">
-            <div className="how-card">
-              <span className="how-number">01</span>
-              <span className="how-icon">
-                <Camera size={22} />
-              </span>
-              <h3>Warga melapor</h3>
-              <p>
-                Isi judul kerusakan, kategori, lokasi, tingkat urgensi, dan unggah foto bukti. Sistem memberi kode tiket
-                unik secara otomatis.
-              </p>
-            </div>
-            <div className="how-card">
-              <span className="how-number">02</span>
-              <span className="how-icon icon-blue">
-                <ShieldCheck size={22} />
-              </span>
-              <h3>Pengurus memverifikasi</h3>
-              <p>
-                Pengurus wilayah memeriksa validitas laporan, mengatur urgensi, lalu menugaskan teknisi lapangan yang
-                sesuai.
-              </p>
-            </div>
-            <div className="how-card">
-              <span className="how-number">03</span>
-              <span className="how-icon icon-emerald">
-                <Wrench size={22} />
-              </span>
-              <h3>Teknisi menyelesaikan</h3>
-              <p>
-                Teknisi memperbarui progres, mengunggah foto hasil perbaikan, dan menulis catatan tindakan. Warga melihat
-                semuanya langsung.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="section">
-        <div className="container">
-          <div className="cta-band">
-            <div>
-              <h2>Jangan biarkan kerusakan kecil menjadi bahaya.</h2>
-              <p>Laporan Anda membantu pengurus memprioritaskan perbaikan yang paling dibutuhkan warga.</p>
-            </div>
-            <div className="cta-actions">
-              <Link to="/lapor" className="btn btn-emerald btn-lg">
-                Buat Laporan <ArrowRight size={17} />
-              </Link>
-              <a
-                href={STAFF_LOGIN_URL}
-                className="btn btn-ghost-light btn-lg"
-                target="_blank"
-                rel="noreferrer"
-              >
-                <ShieldCheck size={17} /> Portal Petugas
-              </a>
-            </div>
-          </div>
-        </div>
-      </section>
-    </div>
+    </>
   );
 }

@@ -62,7 +62,7 @@ export default function StaffLayout() {
                   <span className={`avatar avatar-${user.role}`}>{user.name.slice(0, 1)}</span>
                   <span className="user-chip-text">
                     <strong>{user.name}</strong>
-                    <small>{user.role === 'admin' ? 'Pengurus Wilayah' : 'Teknisi Lapangan'}</small>
+                    <small>{user.role === 'admin' ? 'Pengurus Kota' : 'Teknisi Lapangan'}</small>
                   </span>
                 </span>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={handleLogout}>

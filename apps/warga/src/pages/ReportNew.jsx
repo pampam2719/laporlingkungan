@@ -127,7 +127,7 @@ export default function ReportNew() {
     const next = {};
     if (form.title.trim().length < 5) next.title = 'Judul kerusakan minimal 5 karakter.';
     if (!form.category) next.category = 'Pilih kategori fasilitas.';
-    if (form.locationName.trim().length < 4) next.locationName = 'Nama jalan/blok/gedung wajib diisi.';
+    if (form.locationName.trim().length < 4) next.locationName = 'Nama jalan/gedung wajib diisi.';
     if (!photo) next.photo = 'Foto bukti kerusakan wajib diunggah.';
     setErrors(next);
     return Object.keys(next).length === 0;
@@ -167,7 +167,7 @@ export default function ReportNew() {
           <h1>Laporan berhasil dikirim!</h1>
           <p>
             Terima kasih, <strong>{result.report.reporter_name}</strong>. Laporan Anda sudah masuk ke antrean
-            verifikasi pengurus wilayah. Simpan kode tiket berikut untuk memantau progres perbaikan.
+            verifikasi pengurus kota. Simpan kode tiket berikut untuk memantau progres perbaikan.
           </p>
           <div className="ticket-display">
             <span className="ticket-display-label">Kode Tiket Anda</span>
@@ -258,12 +258,12 @@ export default function ReportNew() {
                   ))}
                 </select>
               </Field>
-              <Field label="Nama jalan / blok / gedung" required htmlFor="locationName" error={errors.locationName}>
+              <Field label="Nama jalan / gedung" required htmlFor="locationName" error={errors.locationName}>
                 <input
                   id="locationName"
                   value={form.locationName}
                   onChange={(event) => update('locationName', event.target.value)}
-                  placeholder="Jl. Melati Blok C No. 12"
+                  placeholder="Jl. Melati No. 12"
                 />
               </Field>
             </div>
@@ -273,7 +273,7 @@ export default function ReportNew() {
                 id="locationDetail"
                 value={form.locationDetail}
                 onChange={(event) => update('locationDetail', event.target.value)}
-                placeholder="Depan pos ronda RT 03, samping warung Bu Sri"
+                placeholder="Depan warung Bu Sri, dekat simpang Jl. Melati"
               />
             </Field>
 

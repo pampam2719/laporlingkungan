@@ -10,7 +10,7 @@ const DEMO_ACCOUNTS = [
     role: 'admin',
     label: 'Login Demo Admin',
     name: 'Sari Wulandari',
-    detail: 'Koordinator RW 07 • verifikasi & penugasan laporan',
+    detail: 'Koordinator kota • verifikasi & penugasan laporan',
     icon: ShieldCheck,
   },
   {
@@ -87,7 +87,7 @@ export default function Login() {
             </span>
             <h1>Portal Petugas<br />LaporLingkungan</h1>
             <p>
-              Ruang kerja terpadu bagi pengurus wilayah dan teknisi lapangan untuk menindaklanjuti setiap laporan warga.
+              Ruang kerja terpadu bagi pengurus kota dan teknisi lapangan untuk menindaklanjuti setiap laporan warga.
             </p>
             <ul className="login-points">
               <li>
@@ -102,7 +102,7 @@ export default function Login() {
             </ul>
             <div className="login-quote">
               <p>“Setiap laporan yang ditindaklanjuti adalah bukti bahwa lingkungan kita dikelola bersama.”</p>
-              <span>Pengurus RW 07 • Demo</span>
+              <span>Pengurus Kota • Demo</span>
             </div>
           </div>
         </div>

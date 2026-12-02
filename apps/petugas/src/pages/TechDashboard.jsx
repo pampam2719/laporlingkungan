@@ -400,7 +400,7 @@ export default function TechDashboard() {
               title={reports.length === 0 ? 'Belum ada tugas untuk Anda' : 'Tidak ada tugas pada tab ini'}
               text={
                 reports.length === 0
-                  ? 'Tugas muncul di sini setelah pengurus wilayah menugaskan laporan yang sudah diverifikasi.'
+                  ? 'Tugas muncul di sini setelah pengurus kota menugaskan laporan yang sudah diverifikasi.'
                   : 'Pindah ke tab lain atau hapus kata kunci pencarian untuk melihat tugas lainnya.'
               }
               action={

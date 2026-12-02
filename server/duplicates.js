@@ -39,8 +39,6 @@ const STOPWORDS = new Set([
   'gang',
   'no',
   'nomor',
-  'rt',
-  'rw',
 ]);
 
 export const DUPLICATE_RULES = {

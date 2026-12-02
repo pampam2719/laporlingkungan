@@ -28,6 +28,29 @@ export const api = {
     return request(`/api/public/reports${suffix ? `?${suffix}` : ''}`);
   },
   track: (code) => request(`/api/public/track/${encodeURIComponent(code)}`),
+  unlockReport: (code, pin) =>
+    request(`/api/public/track/${encodeURIComponent(code)}/unlock`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ pin }),
+    }),
+  reportComments: (code, pin) =>
+    request(
+      `/api/public/reports/${encodeURIComponent(code)}/comments${pin ? `?pin=${encodeURIComponent(pin)}` : ''}`
+    ),
+  postComment: (code, payload) =>
+    request(`/api/public/reports/${encodeURIComponent(code)}/comments`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify(payload),
+    }),
+  rateReport: (code, payload) =>
+    request(`/api/public/reports/${encodeURIComponent(code)}/rating`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify(payload),
+    }),
+  transparency: () => request('/api/public/transparency'),
   similarReports: (params = {}) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([key, value]) => {
