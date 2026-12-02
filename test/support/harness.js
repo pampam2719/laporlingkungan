@@ -125,7 +125,11 @@ export async function startPair() {
   }
 
   try {
-    await Promise.all([waitForHealth(bases.warga, 20000), waitForHealth(bases.petugas, 20000)]);
+    // Di Windows, initDb (schema + seed) bisa memakan 6-10 detik per API, dan
+    // node --test menjalankan beberapa berkas uji secara paralel sehingga mesin
+    // harus menyalakan banyak API sekaligus. Beri ruang 60 detik agar tidak
+    // gagal karena lambat, bukan karena rusak.
+    await Promise.all([waitForHealth(bases.warga, 60000), waitForHealth(bases.petugas, 60000)]);
   } catch (error) {
     await Promise.all(children.map(stopChild));
     throw new Error(`${error.message}\n--- output API ---\n${output.join('')}`);
@@ -137,7 +141,13 @@ export async function startPair() {
     syncToken: SYNC_TOKEN,
     async stop() {
       await Promise.all(children.map(stopChild));
-      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {
+        // Windows kadang masih mengunci berkas WAL sesaat setelah proses anak
+        // dimatikan. Folder berada di temp OS, jadi aman dibiarkan terhapus
+        // belakangan oleh sistem.
+      }
     },
   };
 }
