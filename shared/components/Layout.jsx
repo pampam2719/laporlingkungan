@@ -27,9 +27,9 @@ export default function PortalLayout() {
         <div className="gov-shell gov-topbar-inner">
           <span className="gov-topbar-flag" aria-hidden="true" />
           <p>
-            Portal Resmi Layanan Aspirasi &amp; Pengaduan Lingkungan
-            <span aria-hidden="true"> &bull; </span>Aktif 24 Jam
-            <span aria-hidden="true"> &bull; </span>Bebas Biaya
+            <span>Portal Resmi Layanan Aspirasi &amp; Pengaduan Lingkungan</span>
+            <span className="gov-topbar-item">Aktif 24 Jam</span>
+            <span className="gov-topbar-item">Bebas Biaya</span>
           </p>
         </div>
       </div>
@@ -77,7 +77,8 @@ export default function PortalLayout() {
               rel="noreferrer"
               className="gov-btn gov-btn-primary"
             >
-              Masuk / Daftar
+              <span className="gov-btn-label-full">Masuk / Daftar</span>
+              <span className="gov-btn-label-short">Masuk</span>
             </a>
             <button
               type="button"
