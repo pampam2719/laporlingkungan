@@ -1,0 +1,31 @@
+{
+  "name": "laporlingkungan",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "LaporLingkungan - Platform Pelaporan & Perbaikan Fasilitas Publik",
+  "scripts": {
+    "dev:api": "node server/start-all.js api --watch",
+    "dev:warga": "vite --config apps/warga/vite.config.js",
+    "dev:petugas": "vite --config apps/petugas/vite.config.js",
+    "dev:client": "npm run dev:warga",
+    "build": "vite build --config apps/warga/vite.config.js && vite build --config apps/petugas/vite.config.js",
+    "start": "node server/start-all.js",
+    "start:api": "node server/start-all.js api",
+    "start:warga": "node server/portal.js warga",
+    "start:petugas": "node server/portal.js petugas",
+    "test": "node --test test/api.contract.test.js test/sync.outbox.test.js test/sla.unit.test.js test/duplicates.unit.test.js test/privacy.transparency.test.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "express": "^4.22.3",
+    "multer": "^2.5.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.30.6"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.7.0",
+    "vite": "^5.4.21"
+  }
+}
