@@ -7,6 +7,7 @@ import NotFound from '@shared/components/NotFound.jsx';
 const Login = lazy(() => import('./pages/Login.jsx'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard.jsx'));
 const StaffAccounts = lazy(() => import('./pages/StaffAccounts.jsx'));
+const DatabaseViewer = lazy(() => import('./pages/DatabaseViewer.jsx'));
 const TechDashboard = lazy(() => import('./pages/TechDashboard.jsx'));
 
 function PageFallback() {
@@ -59,6 +60,14 @@ export default function App() {
           element={
             <ProtectedRoute role="admin">
               <StaffAccounts />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/database"
+          element={
+            <ProtectedRoute role="admin">
+              <DatabaseViewer />
             </ProtectedRoute>
           }
         />

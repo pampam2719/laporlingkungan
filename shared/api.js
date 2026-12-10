@@ -139,6 +139,16 @@ export const api = {
       body: JSON.stringify({ technicianId }),
     }),
 
+  adminDatabase: () => request('/api/admin/database'),
+  adminDatabaseRows: (table, params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, value);
+    });
+    const suffix = query.toString();
+    return request(`/api/admin/database/${encodeURIComponent(table)}${suffix ? `?${suffix}` : ''}`);
+  },
+
   adminSyncHealth: () => request('/api/admin/sync'),
   adminSyncRetry: () => request('/api/admin/sync/retry', { method: 'POST' }),
 

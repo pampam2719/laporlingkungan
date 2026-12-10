@@ -38,6 +38,7 @@ import {
   verifyOtp,
 } from './notify.js';
 import { openDataCsv, openDataReports, openDataSummary, performanceCsv } from './opendata.js';
+import { buildSchema, readRows } from './dbview.js';
 import { maskNik, nikError, sanitizeNik } from '../shared/lib/nik.js';
 import {
   contactAccessFor,
@@ -1531,6 +1532,49 @@ app.use(['/api/admin', '/api/tech'], (_req, res, next) => {
 const adminRouter = express.Router();
 adminRouter.use(requireAuth, requireRole('admin'));
 
+// Penjelajah database (read-only). Halaman admin "Database" memakai ini untuk
+// menampilkan struktur dan isi kedua database: milik sendiri dan milik portal
+// pasangan lewat endpoint /internal/database.
+adminRouter.get('/database', async (_req, res) => {
+  const own = buildSchema({ role: ROLE, dbFile: DB_FILE });
+  let peer;
+  try {
+    const response = await fetch(`${PEER_URL}/internal/database`, {
+      headers: { 'x-sync-token': SYNC_TOKEN },
+      signal: AbortSignal.timeout(8000),
+    });
+    peer = response.ok ? await response.json() : { error: `Portal pasangan menolak (${response.status}).` };
+  } catch {
+    peer = { error: 'Portal pasangan tidak terjangkau.' };
+  }
+  res.json({ own, peer });
+});
+
+adminRouter.get('/database/:table', async (req, res) => {
+  const { table } = req.params;
+  const { limit, offset, peer } = req.query;
+  if (peer === '1') {
+    try {
+      const qs = new URLSearchParams({ limit: String(limit || 25), offset: String(offset || 0) });
+      const response = await fetch(
+        `${PEER_URL}/internal/database/${encodeURIComponent(table)}?${qs.toString()}`,
+        { headers: { 'x-sync-token': SYNC_TOKEN }, signal: AbortSignal.timeout(8000) }
+      );
+      if (!response.ok) {
+        return res.status(response.status).json({ error: 'Portal pasangan menolak permintaan.' });
+      }
+      return res.json(await response.json());
+    } catch {
+      return res.status(502).json({ error: 'Portal pasangan tidak terjangkau.' });
+    }
+  }
+  try {
+    res.json(readRows(table, { limit, offset }));
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
 adminRouter.get('/technicians', (_req, res) => {
   const rows = db
     .prepare(
@@ -2513,6 +2557,26 @@ function applyRemoteDelete({ ticket_code: ticketCode }) {
   }
   return code;
 }
+
+// Struktur dan isi database untuk portal pasangan (dipakai halaman admin
+// "Database" di Portal Petugas). Read-only dan dijaga token sinkronisasi.
+app.get('/internal/database', (req, res) => {
+  if (req.headers['x-sync-token'] !== SYNC_TOKEN) {
+    return res.status(403).json({ error: 'Token sinkronisasi tidak valid.' });
+  }
+  res.json(buildSchema({ role: ROLE, dbFile: DB_FILE }));
+});
+
+app.get('/internal/database/:table', (req, res) => {
+  if (req.headers['x-sync-token'] !== SYNC_TOKEN) {
+    return res.status(403).json({ error: 'Token sinkronisasi tidak valid.' });
+  }
+  try {
+    res.json(readRows(req.params.table, { limit: req.query.limit, offset: req.query.offset }));
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
 
 // Daftar ringkas tiket untuk pemeriksaan silang dua database
 // (dipakai server/scripts/reconcile.js).
