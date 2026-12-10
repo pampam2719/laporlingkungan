@@ -8,6 +8,7 @@ primary_region = "sin"
 
 [env]
   NODE_ENV = "production"
+  APP_ROLE = "warga"
   PORT = "8080"
   PORTAL_DIR = "/app/dist/warga"
   DB_FILE = "/data/warga.db"

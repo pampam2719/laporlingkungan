@@ -14,4 +14,4 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app /app
 EXPOSE 8080 8081
-CMD ["node", "server/index.js", "warga"]
+CMD ["node", "server/index.js"]
