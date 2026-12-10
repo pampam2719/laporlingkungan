@@ -1781,6 +1781,18 @@ ol {
   box-shadow: 0 0 0 3px rgba(16, 169, 126, 0.12);
 }
 
+.urgency-option.urgency-tone-medium.is-selected {
+  border-color: #fde68a;
+  background: #fffaeb;
+  box-shadow: 0 0 0 3px rgba(180, 83, 9, 0.1);
+}
+
+.urgency-option.urgency-tone-high.is-selected {
+  border-color: var(--red-line);
+  background: var(--red-bg);
+  box-shadow: 0 0 0 3px rgba(185, 28, 28, 0.1);
+}
+
 .urgency-marker {
   display: grid;
   place-items: center;
@@ -1817,13 +1829,41 @@ ol {
 }
 
 .urgency-text strong {
-  font-size: 13.5px;
+  font-size: 13px;
+  line-height: 1.35;
 }
 
 .urgency-text small {
   font-size: 11.5px;
   color: var(--muted);
   line-height: 1.4;
+}
+
+.urgency-marker-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.urgency-option:has(input:focus-visible) {
+  outline: 2px solid var(--emerald-500);
+  outline-offset: 2px;
+}
+
+.urgency-option.is-selected .urgency-text strong {
+  color: var(--ink);
+}
+
+.urgency-field.has-error .urgency-option {
+  border-color: var(--red-line);
+}
+
+.urgency-help {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
 }
 
 /* upload */
@@ -4972,4 +5012,104 @@ body.modal-open {
   .data-table td:first-child {
     white-space: nowrap;
   }
+}
+
+/* Peringatan antrean sinkronisasi di dashboard petugas. */
+.sync-health {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  border: 1px solid #f0d9a8;
+  background: #fff8e6;
+  color: #5a4208;
+}
+
+.sync-health.is-bad {
+  border-color: #f3b7b1;
+  background: #fdf0ef;
+  color: #7a2018;
+}
+
+.sync-health strong {
+  display: block;
+  margin-bottom: 2px;
+}
+
+.sync-health p {
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.sync-health small {
+  display: block;
+  margin-top: 4px;
+  opacity: 0.8;
+  word-break: break-word;
+}
+
+.sync-health .btn {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* Verifikasi WhatsApp untuk laporan Darurat. */
+.wa-verify {
+  grid-column: 1 / -1;
+  border: 1px solid #cbe3f5;
+  background: #f2f9ff;
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: grid;
+  gap: 10px;
+}
+
+.wa-verify.is-verified {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-color: #b7e4c7;
+  background: #eefbf2;
+  color: #14532d;
+}
+
+.wa-verify-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.wa-verify-head strong {
+  display: block;
+}
+
+.wa-verify-head small {
+  display: block;
+  color: #3b5568;
+  line-height: 1.45;
+}
+
+.wa-verify-info {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #14532d;
+}
+
+.wa-verify-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.wa-verify-actions input {
+  width: 110px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #a9c8de;
+  letter-spacing: 2px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }

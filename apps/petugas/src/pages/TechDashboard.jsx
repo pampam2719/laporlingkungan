@@ -176,7 +176,7 @@ function CompleteModal({ report, onClose, onDone }) {
           >
             {preview ? (
               <>
-                <img src={preview} alt="Pratinjau foto bukti perbaikan" />
+                <img src={preview} alt="Pratinjau foto bukti perbaikan" loading="lazy" />
                 <button
                   type="button"
                   className="upload-remove"

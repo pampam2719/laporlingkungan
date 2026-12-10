@@ -224,6 +224,30 @@
   flex: 0 0 auto;
 }
 
+/* ----------------------------- aksesibilitas ----------------------------- */
+
+.gov-skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 8px;
+  z-index: 1000;
+  padding: 10px 14px;
+  background: var(--gov-navy);
+  color: #fff;
+  border-radius: 8px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.gov-skip-link:focus {
+  left: 8px;
+}
+
+:focus-visible {
+  outline: 3px solid var(--gov-emerald);
+  outline-offset: 2px;
+}
+
 /* -------------------------------- tombol --------------------------------- */
 
 .gov-btn {
@@ -261,6 +285,26 @@
   border-color: var(--gov-emerald);
   color: #fff;
   box-shadow: 0 12px 24px -18px rgba(5, 150, 105, 0.9);
+}
+
+/* Tombol masuk akun (header) menggunakan warna navy brand agar
+   berbeda dari tombol aksi hijau (emerald) lainnya. */
+.gov-header-actions .gov-btn-primary {
+  background: var(--gov-navy);
+  border-color: var(--gov-navy);
+  box-shadow: 0 12px 24px -18px rgba(15, 23, 42, 0.9);
+}
+.gov-header-actions .gov-btn-primary:hover {
+  background: #1e293b;
+  border-color: #1e293b;
+}
+
+/* Pastikan teks tombol masuk akun (header) selalu putih, termasuk label
+   singkat/panjang dan ikon di dalamnya. */
+.gov-header-actions .gov-btn-primary,
+.gov-header-actions .gov-btn-primary span,
+.gov-header-actions .gov-btn-primary svg {
+  color: #fff;
 }
 
 .gov-btn-primary:hover {

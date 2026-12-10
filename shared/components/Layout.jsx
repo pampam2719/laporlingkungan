@@ -6,6 +6,7 @@ import { STAFF_LOGIN_URL } from '@shared/lib/urls.js';
 const NAV = [
   { to: '/', label: 'Beranda', end: true },
   { to: '/lacak', label: 'Lacak Tiket' },
+  { to: '/warga-kota', label: 'Warga Kota' },
   { to: '/transparansi', label: 'Statistik Publik' },
 ];
 
@@ -34,6 +35,9 @@ export default function PortalLayout() {
         </div>
       </div>
 
+      <a className="gov-skip-link" href="#konten-utama">
+        Lewati ke konten utama
+      </a>
       <header className="gov-header" role="banner">
         <div className="gov-shell gov-header-inner">
           <Link to="/" className="gov-brand" aria-label="Beranda LaporLingkungan">

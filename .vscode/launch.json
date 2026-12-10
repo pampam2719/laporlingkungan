@@ -1,0 +1,25 @@
+{
+  // F5 menjalankan "Jalankan Semua (API + Web)" lalu membuka portal di Chrome.
+  // Ganti "type" menjadi "pwa-msedge" bila memakai Microsoft Edge.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Warga di Chrome",
+      "type": "pwa-chrome",
+      "request": "launch",
+      "url": "http://localhost:5173",
+      "webRoot": "${workspaceFolder}/apps/warga",
+      "preLaunchTask": "Jalankan Semua (API + Web)",
+      "sourceMaps": true
+    },
+    {
+      "name": "Petugas di Chrome",
+      "type": "pwa-chrome",
+      "request": "launch",
+      "url": "http://localhost:5174",
+      "webRoot": "${workspaceFolder}/apps/petugas",
+      "preLaunchTask": "Jalankan Semua (API + Web)",
+      "sourceMaps": true
+    }
+  ]
+}

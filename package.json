@@ -2,6 +2,9 @@
   "name": "laporlingkungan",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "type": "module",
   "description": "LaporLingkungan - Platform Pelaporan & Perbaikan Fasilitas Publik",
   "scripts": {
@@ -14,7 +17,7 @@
     "start:api": "node server/start-all.js api",
     "start:warga": "node server/portal.js warga",
     "start:petugas": "node server/portal.js petugas",
-    "test": "node --test test/api.contract.test.js test/sync.outbox.test.js test/sla.unit.test.js test/duplicates.unit.test.js test/privacy.transparency.test.js"
+    "test": "node --test test/api.contract.test.js test/sync.outbox.test.js test/sla.unit.test.js test/duplicates.unit.test.js test/privacy.transparency.test.js test/format.unit.test.js test/nik.unit.test.js test/resident.account.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

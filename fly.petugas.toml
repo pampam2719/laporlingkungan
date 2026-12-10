@@ -1,0 +1,30 @@
+# Portal petugas + database petugas. Region sengaja berbeda dari warga
+# supaya kedua database benar-benar terpisah dan hanya tersinkron lewat API.
+app = "laporlingkungan-petugas"
+primary_region = "syd"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  PORTAL_DIR = "/app/dist/petugas"
+  DB_FILE = "/data/petugas.db"
+  UPLOAD_DIR = "/data/uploads"
+  TRUST_PROXY = "1"
+  COOKIE_SECURE = "1"
+  SEED_DEMO = "1"
+  WA_VERIFY_REQUIRED = "0"
+  OTP_DEBUG = "1"
+
+[[mounts]]
+  source = "petugas_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 1

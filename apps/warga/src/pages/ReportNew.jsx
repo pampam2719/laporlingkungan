@@ -1,541 +1,685 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { api } from '@shared/api.js';
-import { saveMyTicket } from './MyReports.jsx';
-import { CATEGORIES, URGENCIES, timeAgo } from '@shared/lib/format.js';
-import { Alert, CopyButton, Field, StatusBadge } from '@shared/components/ui.jsx';
+import { formatDateTime, urgencyMeta } from '@shared/lib/format.js';
+import {
+  Alert,
+  CopyButton,
+  EmptyState,
+  Field,
+  LoadingCard,
+  Spinner,
+} from '@shared/components/ui.jsx';
 import {
   AlertTriangle,
   ArrowRight,
   Camera,
   CheckCircle,
-  Clock,
   MapPin,
+  Phone,
+  Trash,
   Search,
-  ShieldCheck,
-  Upload,
   User,
-  X,
 } from '@shared/components/icons.jsx';
+import {
+  CATEGORIES,
+  PHONE_DIGITS_MAX,
+  URGENCY_OPTIONS,
+  phoneDigitsError,
+  sanitizePhoneDigits,
+} from '@shared/lib/format.js';
+import { nikError, sanitizeNik } from '@shared/lib/nik.js';
+import WaVerify from '../components/WaVerify.jsx';
+import { saveDraft } from '../lib/offlineDrafts.js';
 
-const initialForm = {
-  reporterName: '',
-  reporterPhone: '',
-  title: '',
-  category: '',
-  locationName: '',
-  locationDetail: '',
-  urgency: 'Sedang',
-  description: '',
-};
+const MAX_FILES = 3;
+const MAX_BYTES = 6 * 1024 * 1024;
 
-const urgencyCopy = {
-  Rendah: 'Bisa dijadwalkan, tidak mengganggu aktivitas warga.',
-  Sedang: 'Mengganggu kenyamanan dan perlu ditangani minggu ini.',
-  Darurat: 'Membahayakan keselamatan, perlu penanganan segera.',
-};
+function acceptForCategory(category) {
+  return CATEGORIES.includes(category) ? undefined : 'Catatan yang Anda masukkan tidak dikenal. Coba pilih dari daftar.';
+}
+
+function buildLocExample(locationName, locationDetail) {
+  if (!locationName.trim()) return 'Jl. Contoh No. 12 RT 02 RW 01';
+  const parts = [locationName.trim()];
+  if (locationDetail.trim()) parts.push(locationDetail.trim());
+  return parts.join(', ');
+}
 
 export default function ReportNew() {
-  const [form, setForm] = useState(initialForm);
-  const [photo, setPhoto] = useState(null);
-  const [photoPreview, setPhotoPreview] = useState('');
-  const [errors, setErrors] = useState({});
-  const [serverError, setServerError] = useState('');
+  const navigate = useNavigate();
+  const [files, setFiles] = useState([]);
+  const [fileErrors, setFileErrors] = useState({});
+  const [form, setForm] = useState({
+    title: '',
+    category: '',
+    locationName: '',
+    locationDetail: '',
+    urgency: '',
+    description: '',
+    reporterName: '',
+    reporterPhone: '',
+    nik: '',
+    kind: 'keluhan',
+    incidentAt: (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })(),
+    anonymous: false,
+    isPrivate: false,
+    accessPin: '',
+  });
   const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState(null);
-  const [candidates, setCandidates] = useState([]);
-  const [supported, setSupported] = useState({});
-  const [supporting, setSupporting] = useState('');
-  const [supportError, setSupportError] = useState('');
-  const fileRef = useRef(null);
-  const topRef = useRef(null);
+  const [success, setSuccess] = useState(null);
+  const [draftSaved, setDraftSaved] = useState(null);
+  const [waToken, setWaToken] = useState('');
+  const [resident, setResident] = useState(null);
 
+  // Akun warga kota menentukan boleh-tidaknya laporan privat dikirim, jadi
+  // statusnya diperiksa saat form dibuka dan nama/nomor ikut diisikan.
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
-  }, [result]);
-
-  useEffect(() => {
-    if (!photo) {
-      setPhotoPreview('');
-      return undefined;
-    }
-    const url = URL.createObjectURL(photo);
-    setPhotoPreview(url);
-    return () => URL.revokeObjectURL(url);
-  }, [photo]);
-
-  // Cari laporan serupa saat warga mengetik. Diberi jeda agar tidak memanggil
-  // API pada setiap ketikan, dan dibatalkan bila formulir berubah lagi.
-  useEffect(() => {
-    const title = form.title.trim();
-    if (title.length < 5) {
-      setCandidates([]);
-      return undefined;
-    }
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const data = await api.similarReports({
-          title,
-          category: form.category,
-          locationName: form.locationName,
-          locationDetail: form.locationDetail,
-        });
-        if (!cancelled) setCandidates(data.candidates || []);
-      } catch {
-        if (!cancelled) setCandidates([]);
-      }
-    }, 400);
+    let alive = true;
+    api
+      .residentMe()
+      .then((data) => {
+        if (!alive) return;
+        setResident(data.resident);
+        if (data.resident) {
+          setForm((prev) => ({
+            ...prev,
+            reporterName: prev.reporterName || data.resident.name,
+            reporterPhone: prev.reporterPhone || data.resident.phone,
+          }));
+        }
+      })
+      .catch(() => {
+        if (alive) setResident(null);
+      });
     return () => {
-      cancelled = true;
-      clearTimeout(timer);
+      alive = false;
     };
-  }, [form.title, form.category, form.locationName, form.locationDetail]);
+  }, []);
 
-  async function support(candidate) {
-    setSupportError('');
-    setSupporting(candidate.ticket_code);
-    try {
-      const data = await api.supportReport(candidate.ticket_code, { reporterName: form.reporterName });
-      setSupported((prev) => ({ ...prev, [candidate.ticket_code]: data.supportCount }));
-    } catch (err) {
-      setSupportError(err.message);
-    } finally {
-      setSupporting('');
+  const addFiles = (incoming) => {
+    const valid = [];
+    const errors = {};
+    for (const file of incoming) {
+      if (!file) continue;
+      if (file.type !== 'image/jpeg' && file.type !== 'image/png' && file.type !== 'image/webp') {
+        errors[file.name] = 'Foto hanya boleh JPG, PNG, atau WEBP.';
+      } else if (file.size === 0) {
+        errors[file.name] = 'Foto kosong, coba pilih ulang.';
+      } else if (file.size > MAX_BYTES) {
+        errors[file.name] = 'Foto maksimal 6 MB.';
+      } else if (files.length + valid.length >= MAX_FILES) {
+        errors[file.name] = `Maksimal ${MAX_FILES} foto.`;
+        break;
+      } else if (valid.some(item => item.name === file.name && item.size === file.size)) {
+        continue;
+      } else {
+        valid.push(file);
+      }
     }
-  }
+    setFiles(prev => [...prev, ...valid]);
+    setFileErrors(prev => ({ ...prev, ...errors }));
+  };
 
-  function update(field, value) {
-    setForm((prev) => ({ ...prev, [field]: value }));
-    setErrors((prev) => ({ ...prev, [field]: undefined }));
-  }
+  const removeFile = (name) => {
+    setFiles(prev => prev.filter(item => item.name !== name));
+    setFileErrors(prev => {
+      const copy = { ...prev };
+      delete copy[name];
+      return copy;
+    });
+  };
 
-  function pickFile(file) {
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setErrors((prev) => ({ ...prev, photo: 'File harus berupa gambar (JPG, PNG, atau WEBP).' }));
-      return;
+  const clearFileError = (name) => setFileErrors(prev => {
+    const copy = { ...prev };
+    delete copy[name];
+    return copy;
+  });
+
+  const openPicker = useCallback(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/jpeg,image/png,image/webp';
+    input.multiple = true;
+    input.capture = 'environment';
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    input.onchange = () => {
+      addFiles(Array.from(input.files || []));
+      input.remove();
+    };
+    input.click();
+    input.remove();
+  }, [files]);
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    addFiles(Array.from(e.dataTransfer.files || []));
+  };
+
+  const handleDragOver = (e) => e.preventDefault();
+
+  const handlePaste = (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const images = items
+      .map(item => item.getAsFile())
+      .filter(Boolean)
+      .filter(file => file.type === 'image/jpeg' || file.type === 'image/png' || file.type === 'image/webp');
+
+    if (images.length) {
+      e.preventDefault();
+      addFiles(images);
     }
-    if (file.size > 6 * 1024 * 1024) {
-      setErrors((prev) => ({ ...prev, photo: 'Ukuran foto maksimal 6 MB.' }));
-      return;
+  };
+
+  const updateForm = (patch) => setForm(prev => ({ ...prev, ...patch }));
+
+  const validateForm = () => {
+    const warnings = [];
+    if (!form.title.trim()) warnings.push('Judul laporan wajib diisi.');
+    if (!form.category) warnings.push('Kategori wajib dipilih.');
+    if (!form.locationName.trim()) warnings.push({
+      field: 'locationName',
+      message: 'Nama jalan/lingkungan wajib diisi.',
+    });
+    if (form.locationName.trim().length < 4) warnings.push({
+      field: 'locationName',
+      message: 'Nama lokasi terlalu pendek; sertakan nama jalan dan RT/RW atau patokan.',
+    });
+    if (!form.urgency) warnings.push({
+      field: 'urgency',
+      message: 'Pilih tingkat urgensi laporan.',
+    });
+    const phoneMessage = phoneDigitsError(form.reporterPhone);
+    if (phoneMessage) warnings.push({ field: 'reporterPhone', message: phoneMessage });
+    if (form.isPrivate && !resident) {
+      warnings.push({
+        field: 'isPrivate',
+        message: 'Laporan privat hanya untuk warga kota terdaftar. Masuk atau daftar dulu di menu Warga Kota.',
+      });
     }
-    setErrors((prev) => ({ ...prev, photo: undefined }));
-    setPhoto(file);
-  }
+    if (form.nik.trim()) {
+      const nikMessage = nikError(form.nik);
+      if (nikMessage) warnings.push({ field: 'nik', message: nikMessage });
+    } else if (form.urgency === 'Darurat') {
+      warnings.push({ field: 'nik', message: 'Laporan Darurat wajib menyertakan NIK 16 digit sesuai KTP.' });
+    }
+    if (form.urgency === 'Darurat' && !waToken) {
+      warnings.push({ field: 'wa', message: 'Verifikasi WhatsApp dulu sebelum mengirim laporan Darurat.' });
+    }
+    if (!files.length) warnings.push('Tambahkan setidaknya satu foto.');
+    return warnings;
+  };
 
-  function validate() {
-    const next = {};
-    if (form.title.trim().length < 5) next.title = 'Judul kerusakan minimal 5 karakter.';
-    if (!form.category) next.category = 'Pilih kategori fasilitas.';
-    if (form.locationName.trim().length < 4) next.locationName = 'Nama jalan/gedung wajib diisi.';
-    if (!photo) next.photo = 'Foto bukti kerusakan wajib diunggah.';
-    setErrors(next);
-    return Object.keys(next).length === 0;
-  }
-
-  async function submit(event) {
+  const handleSubmit = async (event) => {
     event.preventDefault();
-    setServerError('');
-    if (!validate()) {
-      topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const warnings = validateForm();
+    if (warnings.length) {
+      setForm(prev => {
+        const warn = {};
+        warnings.forEach((w, idx) => {
+          if (w.field) warn[w.field] = w.message;
+        });
+        return { ...prev, formErrors: warn };
+      });
       return;
     }
+
     setSubmitting(true);
     try {
-      const data = new FormData();
-      Object.entries(form).forEach(([key, value]) => data.append(key, value));
-      data.append('photo', photo);
-      const response = await api.createReport(data);
-      saveMyTicket(response?.ticketCode);
-      setResult(response);
-      setForm(initialForm);
-      setPhoto(null);
+      const payload = new FormData();
+      payload.append('title', form.title.trim());
+      payload.append('category', form.category);
+      payload.append('location_name', form.locationName.trim());
+      payload.append('location_detail', form.locationDetail.trim());
+      payload.append('urgency', form.urgency);
+      payload.append('description', form.description.trim());
+      payload.append('reporter_name', form.reporterName.trim() || 'Warga');
+      payload.append('reporter_phone', form.reporterPhone.trim());
+      if (form.nik.trim()) payload.append('nik', sanitizeNik(form.nik));
+      if (waToken) payload.append('verification_token', waToken);
+      payload.append('kind', form.kind);
+      payload.append('incident_at', form.incidentAt);
+      payload.append('anonymous', form.anonymous ? '1' : '0');
+      payload.append('is_private', form.isPrivate ? '1' : '0');
+      if (form.isPrivate) payload.append('access_pin', form.accessPin.trim());
+      files.forEach(file => payload.append('photo', file));
+
+      // api.createReport sudah mengembalikan JSON hasil parse (shared/api.js).
+      const data = await api.createReport(payload);
+      setSuccess(data);
     } catch (err) {
-      setServerError(err.message);
-      topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      // Tanpa status HTTP berarti fetch gagal total: sinyal hilang atau server
+      // tidak terjangkau. Isian dan foto disimpan supaya tidak hilang.
+      if (err.offline) {
+        try {
+          const draft = await saveDraft({
+            form: {
+              title: form.title.trim(),
+              category: form.category,
+              location_name: form.locationName.trim(),
+              location_detail: form.locationDetail.trim(),
+              urgency: form.urgency,
+              description: form.description.trim(),
+              reporter_name: form.reporterName.trim() || 'Warga',
+              reporter_phone: form.reporterPhone.trim(),
+              nik: sanitizeNik(form.nik),
+              ...(waToken ? { verification_token: waToken } : {}),
+              kind: form.kind,
+              incident_at: form.incidentAt,
+              anonymous: form.anonymous ? '1' : '0',
+              is_private: form.isPrivate ? '1' : '0',
+              ...(form.isPrivate ? { access_pin: form.accessPin.trim() } : {}),
+            },
+            files,
+          });
+          setDraftSaved(draft);
+          setForm(prev => ({ ...prev, formErrors: {} }));
+          return;
+        } catch {
+          // IndexedDB tidak tersedia: jatuh ke pesan kesalahan biasa.
+        }
+      }
+      setForm(prev => ({ ...prev, formErrors: { submit: err.message || 'Gagal membuat laporan.' } }));
     } finally {
       setSubmitting(false);
     }
-  }
+  };
 
-  if (result) {
+  const warnings = validateForm();
+
+  if (success) {
     return (
-      <div className="container page-narrow" ref={topRef}>
-        <div className="success-card">
-          <span className="success-icon">
-            <CheckCircle size={30} />
-          </span>
-          <h1>Laporan berhasil dikirim!</h1>
-          <p>
-            Terima kasih, <strong>{result.report.reporter_name}</strong>. Laporan Anda sudah masuk ke antrean
-            verifikasi pengurus kota. Simpan kode tiket berikut untuk memantau progres perbaikan.
-          </p>
-          <div className="ticket-display">
-            <span className="ticket-display-label">Kode Tiket Anda</span>
-            <strong>{result.ticketCode}</strong>
-            <CopyButton text={result.ticketCode} label="Salin kode" />
-          </div>
-          <div className="success-summary">
-            <div>
-              <span>Judul laporan</span>
-              <strong>{result.report.title}</strong>
-            </div>
-            <div>
-              <span>Kategori</span>
-              <strong>{result.report.category}</strong>
-            </div>
-            <div>
-              <span>Lokasi</span>
-              <strong>{result.report.location_name}</strong>
-            </div>
-            <div>
-              <span>Status awal</span>
-              <strong>Menunggu Verifikasi</strong>
-            </div>
-          </div>
-          <div className="success-actions">
-            <Link to={`/lacak?ticket=${encodeURIComponent(result.ticketCode)}`} className="btn btn-navy btn-lg">
-              <Clock size={17} /> Lacak Progres Laporan
+      <div className="container page">
+        <div className="page-head">
+          <span className="eyebrow eyebrow-light">Laporan baru</span>
+          <h1>Laporan terkirim</h1>
+        </div>
+        <div className="panel">
+          <CopyButton text={success.ticketCode} label="Salin kode tiket" />
+          <div className="proof-row">
+            <span className="ticket-code ticket-code-lg">{success.ticketCode}</span>
+            <Link to="/lacak" className="btn btn-navy">
+              Lacak laporan <ArrowRight size={15} />
             </Link>
-            <button type="button" className="btn btn-ghost btn-lg" onClick={() => setResult(null)}>
-              Buat laporan lain
-            </button>
+            <a href={`mailto:?subject=Laporan%20Portals%20Warga&body=${encodeURIComponent(success.ticketCode)}`}
+              className="btn btn-ghost"
+            >
+              <Phone size={15} /> Kirim ke diri sendiri
+            </a>
           </div>
-          <div className="ticket-note">
-            <Clock size={16} />
-            <span>Tim pengurus biasanya memverifikasi laporan dalam 1×24 jam pada hari kerja.</span>
-          </div>
+          <EmptyState
+            title="Laporan Anda tersimpan"
+            text={`Kode tiket Anda: ${success.ticketCode}. Gunakan kode ini untuk lacak laporan atau minta bantuan.`}
+          />
         </div>
       </div>
     );
   }
 
   return (
-    <div className="container page" ref={topRef}>
+    <div className="container page">
       <div className="page-head">
-        <span className="eyebrow eyebrow-light">Formulir warga</span>
-        <h1>Buat Laporan Kerusakan</h1>
-        <p>
-          Lengkapi detail kerusakan agar pengurus dapat memverifikasi dan menugaskan teknisi dengan cepat. Data Anda
-          tersimpan aman di database terpusat.
-        </p>
+        <span className="eyebrow eyebrow-light">Laporan baru</span>
+        <h1>Buat Laporan</h1>
+        <p>Unggah bukti photo, tulis judul, dan masukkan lokasi. Laporan akan masuk ke queue teknisi yang bertugas di wilayah tersebut.</p>
       </div>
 
-      {serverError && <Alert tone="error" title="Laporan belum terkirim">{serverError}</Alert>}
+      <form onSubmit={handleSubmit}>
+        {draftSaved && (
+          <Alert tone="info" title="Laporan disimpan di perangkat">
+            Koneksi terputus saat mengirim, jadi isi dan foto laporan disimpan sebagai draf. Buka{' '}
+            <Link to="/laporan-saya">Laporan Saya</Link> untuk mengirim ulang begitu sinyal kembali.
+          </Alert>
+        )}
+        {warnings.map((w, idx) => {
+          if (typeof w === 'string') return <Alert key={idx} tone="error">{w}</Alert>;
+          if (w.field && w.message) return <Alert key={idx} tone="error">{w.message}</Alert>;
+          return null;
+        })}
 
-      <form className="report-form" onSubmit={submit} noValidate>
-        <div className="form-main">
-          <section className="form-card">
-            <div className="form-card-head">
-              <span className="form-step">1</span>
-              <div>
-                <h2>Detail kerusakan</h2>
-                <p>Jelaskan apa yang rusak dan di mana lokasinya.</p>
-              </div>
+        <div className="form-grid">
+          <Field label="Judul laporan" required error={form.formErrors?.title}>
+            <input
+              type="text"
+              value={form.title}
+              onChange={e => updateForm({ title: e.target.value })}
+              placeholder="Contoh: Jalan macet karena sumbatan air"
+            />
+          </Field>
+
+          <Field label="Kategori" required error={form.formErrors?.category}>
+            <select
+              value={form.category}
+              onChange={e => updateForm({ category: e.target.value })}
+            >
+              <option value="">Pilih kategori</option>
+              {CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+            </select>
+          </Field>
+
+          <Field label="Nama jalan / lingkungan" required error={form.formErrors?.locationName} htmlFor="location-name">
+            <input
+              id="location-name"
+              type="text"
+              value={form.locationName}
+              onChange={e => updateForm({ locationName: e.target.value })}
+              placeholder="Jl. Melati No. 12"
+            />
+          </Field>
+
+          <Field label="RT/RW atau titik GPS" hint="Opsional" error={form.formErrors?.locationDetail}>
+            <input
+              type="text"
+              value={form.locationDetail}
+              onChange={e => updateForm({ locationDetail: e.target.value })}
+              placeholder="RT 02 / RW 01 atau 6.9123, 106.8234"
+            />
+          </Field>
+
+          <div className={`field urgency-field ${form.formErrors?.urgency ? 'has-error' : ''}`}>
+            <span className="field-label" id="urgency-label">
+              Tingkat urgensi <span className="req">*</span>
+              <span className="field-hint">dasar prioritas penanganan</span>
+            </span>
+            <div className="urgency-options" role="radiogroup" aria-labelledby="urgency-label" aria-describedby="urgency-help">
+              {URGENCY_OPTIONS.map(item => {
+                const selected = form.urgency === item.value;
+                return (
+                  <label key={item.value} className={`urgency-option urgency-tone-${item.tone} ${selected ? 'is-selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="urgency"
+                      value={item.value}
+                      checked={selected}
+                      onChange={e => updateForm({ urgency: e.target.value })}
+                    />
+                    <span className={`urgency-marker urgency-${item.value.toLowerCase()}`} aria-hidden="true">
+                      <span className="urgency-marker-dot" />
+                    </span>
+                    <span className="urgency-text">
+                      <strong>{item.label} · {item.headline}</strong>
+                      <small>{item.description}</small>
+                    </span>
+                  </label>
+                );
+              })}
             </div>
+            <p className="urgency-help" id="urgency-help">
+              Pilih sesuai kondisi saat ini. Ragu di antara dua pilihan? Pilih <strong>Sedang</strong>;
+              petugas akan menyesuaikan prioritas setelah verifikasi.
+            </p>
+            {form.formErrors?.urgency && <span className="field-error">{form.formErrors.urgency}</span>}
+          </div>
 
-            <Field label="Judul kerusakan" required htmlFor="title" error={errors.title}>
-              <input
-                id="title"
-                value={form.title}
-                onChange={(event) => update('title', event.target.value)}
-                placeholder="Contoh: Lampu Jalan Mati di Gang Melati"
-                maxLength={120}
-              />
-            </Field>
-
-            <div className="field-row">
-              <Field label="Kategori fasilitas" required htmlFor="category" error={errors.category}>
-                <select
-                  id="category"
-                  value={form.category}
-                  onChange={(event) => update('category', event.target.value)}
-                >
-                  <option value="">Pilih kategori…</option>
-                  {CATEGORIES.map((item) => (
-                    <option key={item} value={item}>
-                      {item}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Nama jalan / gedung" required htmlFor="locationName" error={errors.locationName}>
-                <input
-                  id="locationName"
-                  value={form.locationName}
-                  onChange={(event) => update('locationName', event.target.value)}
-                  placeholder="Jl. Melati No. 12"
-                />
-              </Field>
-            </div>
-
-            <Field label="Patokan lokasi" hint="opsional" htmlFor="locationDetail">
-              <input
-                id="locationDetail"
-                value={form.locationDetail}
-                onChange={(event) => update('locationDetail', event.target.value)}
-                placeholder="Depan warung Bu Sri, dekat simpang Jl. Melati"
-              />
-            </Field>
-
-            <Field label="Deskripsi tambahan" hint="opsional" htmlFor="description">
-              <textarea
-                id="description"
-                rows={4}
-                value={form.description}
-                onChange={(event) => update('description', event.target.value)}
-                placeholder="Ceritakan kondisi kerusakan, sejak kapan, dan dampaknya bagi warga."
-                maxLength={1000}
-              />
-            </Field>
-          </section>
-
-          {candidates.length > 0 && (
-            <section className="form-card duplicate-card">
-              <div className="form-card-head">
-                <span className="duplicate-step">
-                  <Search size={17} />
-                </span>
-                <div>
-                  <h2>Mungkin sudah dilaporkan</h2>
-                  <p>
-                    Warga lain mungkin sudah melaporkan kerusakan yang sama. Dukung laporan yang ada agar pengurus
-                    melihat berapa banyak warga terdampak — atau tetap kirim laporan baru bila lokasinya berbeda.
-                  </p>
-                </div>
-              </div>
-
-              {supportError && <Alert tone="error">{supportError}</Alert>}
-
-              <ul className="duplicate-list">
-                {candidates.map((candidate) => {
-                  const count = supported[candidate.ticket_code] ?? candidate.support_count ?? 0;
-                  const isSupported = supported[candidate.ticket_code] !== undefined;
-                  return (
-                    <li key={candidate.id} className="duplicate-item">
-                      <div className="duplicate-main">
-                        <div className="duplicate-top">
-                          <span className="ticket-code">{candidate.ticket_code}</span>
-                          <StatusBadge status={candidate.status} short />
-                          <span className="duplicate-score">Kemiripan {Math.round(candidate.score * 100)}%</span>
-                        </div>
-                        <strong>{candidate.title}</strong>
-                        <small className="duplicate-meta">
-                          <MapPin size={13} /> {candidate.location_name} · {timeAgo(candidate.created_at)}
-                        </small>
-                        <div className="duplicate-reasons">
-                          {candidate.reasons.map((reason) => (
-                            <span key={reason} className="tag">
-                              {reason}
-                            </span>
-                          ))}
-                          <span className="support-count">
-                            <User size={13} /> {count} warga juga mengalami
-                          </span>
-                        </div>
-                      </div>
-                      <div className="duplicate-actions">
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${isSupported ? 'btn-ghost' : 'btn-emerald'}`}
-                          disabled={isSupported || supporting === candidate.ticket_code}
-                          onClick={() => support(candidate)}
-                        >
-                          {isSupported ? <CheckCircle size={15} /> : <User size={15} />}
-                          {supporting === candidate.ticket_code
-                            ? 'Mencatat…'
-                            : isSupported
-                              ? 'Dukungan tercatat'
-                              : 'Saya juga mengalami'}
-                        </button>
-                        <Link
-                          className="btn btn-ghost btn-sm"
-                          to={`/lacak?ticket=${encodeURIComponent(candidate.ticket_code)}`}
-                        >
-                          Lihat <ArrowRight size={14} />
-                        </Link>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
+          {form.urgency === 'Darurat' && (
+            <WaVerify phone={form.reporterPhone} token={waToken} onVerified={setWaToken} />
           )}
 
-          <section className="form-card">
-            <div className="form-card-head">
-              <span className="form-step">2</span>
-              <div>
-                <h2>Tingkat urgensi</h2>
-                <p>Bantu pengurus memprioritaskan laporan yang paling mendesak.</p>
-              </div>
-            </div>
-            <div className="urgency-options">
-              {URGENCIES.map((level) => (
-                <label key={level} className={`urgency-option ${form.urgency === level ? 'is-selected' : ''}`}>
-                  <input
-                    type="radio"
-                    name="urgency"
-                    value={level}
-                    checked={form.urgency === level}
-                    onChange={() => update('urgency', level)}
-                  />
-                  <span className={`urgency-marker urgency-${level.toLowerCase()}`}>
-                    {level === 'Darurat' ? <AlertTriangle size={16} /> : <Clock size={16} />}
-                  </span>
-                  <span className="urgency-text">
-                    <strong>{level}</strong>
-                    <small>{urgencyCopy[level]}</small>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </section>
-
-          <section className="form-card">
-            <div className="form-card-head">
-              <span className="form-step">3</span>
-              <div>
-                <h2>Foto bukti kerusakan</h2>
-                <p>Ambil foto dari jarak yang cukup jelas. Format JPG/PNG/WEBP, maksimal 6 MB.</p>
-              </div>
-            </div>
-
-            <div
-              className={`upload-zone ${photoPreview ? 'has-photo' : ''} ${errors.photo ? 'has-error' : ''}`}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                event.preventDefault();
-                pickFile(event.dataTransfer.files?.[0]);
-              }}
-              onClick={() => fileRef.current?.click()}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') fileRef.current?.click();
-              }}
-            >
-              {photoPreview ? (
-                <>
-                  <img src={photoPreview} alt="Pratinjau foto bukti kerusakan" />
-                  <button
-                    type="button"
-                    className="upload-remove"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setPhoto(null);
-                      if (fileRef.current) fileRef.current.value = '';
-                    }}
-                    aria-label="Hapus foto"
-                  >
-                    <X size={16} />
-                  </button>
-                  <span className="upload-change">
-                    <Camera size={16} /> Ganti foto
-                  </span>
-                </>
-              ) : (
-                <div className="upload-empty">
-                  <span className="upload-icon">
-                    <Upload size={24} />
-                  </span>
-                  <strong>Tarik foto ke sini atau klik untuk memilih</strong>
-                  <small>Foto membantu teknisi menyiapkan alat dan material yang tepat.</small>
-                </div>
-              )}
-            </div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              hidden
-              onChange={(event) => pickFile(event.target.files?.[0])}
+          <Field label="Deskripsi singkat">
+            <textarea
+              rows={4}
+              value={form.description}
+              onChange={e => updateForm({ description: e.target.value })}
+              placeholder="Jelaskan masalah dan apa yang ingin anda minta teknisi lakukan."
             />
-            {errors.photo && <span className="field-error">{errors.photo}</span>}
-            {photo && <p className="upload-filename">Terpilih: {photo.name}</p>}
-          </section>
-
-          <section className="form-card">
-            <div className="form-card-head">
-              <span className="form-step">4</span>
-              <div>
-                <h2>Data pelapor</h2>
-                <p>Opsional untuk publik, namun tersimpan di database agar pengurus dapat menghubungi Anda.</p>
-              </div>
-            </div>
-            <div className="field-row">
-              <Field label="Nama pelapor" hint="opsional" htmlFor="reporterName">
-                <div className="input-with-icon">
-                  <User size={17} />
-                  <input
-                    id="reporterName"
-                    value={form.reporterName}
-                    onChange={(event) => update('reporterName', event.target.value)}
-                    placeholder="Nama Anda (atau kosongkan sebagai Warga Anonim)"
-                  />
-                </div>
-              </Field>
-              <Field label="Nomor kontak / WhatsApp" hint="opsional" htmlFor="reporterPhone">
-                <div className="input-with-icon">
-                  <Clock size={17} />
-                  <input
-                    id="reporterPhone"
-                    value={form.reporterPhone}
-                    onChange={(event) => update('reporterPhone', event.target.value)}
-                    placeholder="08xx-xxxx-xxxx"
-                    inputMode="tel"
-                  />
-                </div>
-              </Field>
-            </div>
-          </section>
+          </Field>
         </div>
 
-        <aside className="form-side">
-          <div className="side-card">
-            <h3>Ringkasan laporan</h3>
-            <div className="summary-row">
-              <span>Judul</span>
-              <strong>{form.title || 'Belum diisi'}</strong>
-            </div>
-            <div className="summary-row">
-              <span>Kategori</span>
-              <strong>{form.category || 'Belum dipilih'}</strong>
-            </div>
-            <div className="summary-row">
-              <span>Lokasi</span>
-              <strong>{form.locationName || 'Belum diisi'}</strong>
-            </div>
-            <div className="summary-row">
-              <span>Urgensi</span>
-              <strong>{form.urgency}</strong>
-            </div>
-            <div className="summary-row">
-              <span>Foto bukti</span>
-              <strong>{photo ? 'Siap diunggah' : 'Belum ada'}</strong>
-            </div>
-            <button type="submit" className="btn btn-emerald btn-lg btn-block" disabled={submitting}>
-              {submitting ? 'Mengirim laporan…' : 'Kirim Laporan'}
-              {!submitting && <ArrowRight size={17} />}
-            </button>
-            <p className="side-note">
-              <ShieldCheck size={15} /> Kode tiket muncul otomatis setelah laporan terkirim.
-            </p>
-          </div>
+        <div className="form-group">
+          <Field label="Unggah bukti photo" required error={form.formErrors?.photo}>
+            <PhotoUpload
+              files={files}
+              fileErrors={fileErrors}
+              onAdd={addFiles}
+              onRemove={removeFile}
+              onClearError={clearFileError}
+              openPicker={openPicker}
+              onDrop={handleDrop}
+              onDragOver={handleDragOver}
+              accept="image/jpeg,image/png,image/webp"
+              capture="environment"
+              maxFiles={MAX_FILES}
+              maxBytes={MAX_BYTES}
+            />
+          </Field>
+        </div>
 
-          <div className="side-card side-tip">
-            <h3>
-              <MapPin size={16} /> Tips foto bukti
-            </h3>
-            <ul>
-              <li>Ambil dari jarak 1–3 meter agar kerusakan terlihat jelas.</li>
-              <li>Sertakan patokan sekitar (tiang, nomor rumah, atau papan nama).</li>
-              <li>Untuk kerusakan malam hari, aktifkan lampu kilat.</li>
-            </ul>
-          </div>
-        </aside>
+        <div className="form-grid">
+          <Field label="Nama pelapor" required htmlFor="reporter-name">
+            <input
+              id="reporter-name"
+              type="text"
+              value={form.reporterName}
+              onChange={e => updateForm({ reporterName: e.target.value })}
+              placeholder="Nama Anda"
+            />
+          </Field>
+
+          <Field label="Nomor HP / WhatsApp" required hint="Hanya angka 0-9, 8–16 digit" error={form.formErrors?.reporterPhone}>
+            <input
+              type="tel"
+              value={form.reporterPhone}
+              onChange={e => {
+                updateForm({ reporterPhone: sanitizePhoneDigits(e.target.value) });
+                // Nomor berubah = verifikasi sebelumnya tidak berlaku lagi.
+                setWaToken('');
+              }}
+              placeholder="081234567890"
+              autoComplete="tel"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={PHONE_DIGITS_MAX}
+            />
+            <small className="field-hint">Tanpa spasi, tanda +, atau huruf. Contoh: 081234567890.</small>
+          </Field>
+
+          <Field
+            label="NIK (sesuai KTP)"
+            required={form.urgency === 'Darurat'}
+            hint={form.urgency === 'Darurat' ? 'wajib untuk Darurat' : 'opsional'}
+            error={form.formErrors?.nik}
+            htmlFor="nik"
+          >
+            <input
+              id="nik"
+              type="text"
+              value={form.nik}
+              onChange={e => updateForm({ nik: sanitizeNik(e.target.value) })}
+              placeholder="16 digit, mis. 3171234567890001"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={16}
+            />
+            <small className="field-hint">
+              16 digit: kode wilayah (6), tanggal lahir (6), nomor urut (4). Tidak ditampilkan ke publik.
+            </small>
+          </Field>
+
+          <Field label="Jenis laporan" required htmlFor="kind">
+            <select
+              id="kind"
+              value={form.kind}
+              onChange={e => updateForm({ kind: e.target.value })}
+            >
+              {/* Nilai harus sama dengan yang diterima API (/api/meta). */}
+              <option value="keluhan">Keluhan Lapangan</option>
+              <option value="usulan">Usulan Perbaikan</option>
+              <option value="informasi">Tanya Layanan</option>
+            </select>
+          </Field>
+
+          <Field label="Tanggal kejadian" hint="Opsional, isi bila tahu tanggal kejadiannya">
+            <input
+              type="date"
+              value={form.incidentAt}
+              onChange={e => updateForm({ incidentAt: e.target.value })}
+            />
+          </Field>
+
+          <Field label="Laporan anonim" hint="Opsional">
+            <label className="checkbox-wrap">
+              <input
+                type="checkbox"
+                checked={form.anonymous}
+                onChange={e => updateForm({ anonymous: e.target.checked })}
+              />
+              <span>Laporkan secara anonim</span>
+            </label>
+          </Field>
+
+          <Field
+            label="Laporan privat"
+            hint={resident ? 'khusus warga terdaftar' : 'perlu akun warga kota'}
+          >
+            <label className="checkbox-wrap">
+              <input
+                type="checkbox"
+                checked={form.isPrivate}
+                disabled={!resident}
+                onChange={e => updateForm({ isPrivate: e.target.checked })}
+              />
+              <span>Laporan privat (khusus warga terdaftar)</span>
+            </label>
+            <small className="field-hint">
+              {resident ? (
+                <>Terdaftar sebagai <strong>{resident.name}</strong>. Laporan privat tidak tampil di beranda atau peta publik.</>
+              ) : (
+                <><Link to="/warga-kota">Masuk atau daftar Warga Kota</Link> untuk membuka laporan privat.</>
+              )}
+            </small>
+            {form.formErrors?.isPrivate && <span className="field-error">{form.formErrors.isPrivate}</span>}
+          </Field>
+
+          {form.isPrivate && (
+            <Field label="PIN akses (4-6 digit)" required htmlFor="access-pin">
+              <input
+                id="access-pin"
+                type="password"
+                value={form.accessPin}
+                onChange={e => updateForm({ accessPin: e.target.value })}
+                placeholder="4-6 digit"
+              />
+            </Field>
+          )}
+        </div>
+
+        <div className="form-group">
+          <PhotoUpload
+            files={files}
+            fileErrors={fileErrors}
+            onAdd={addFiles}
+            onRemove={removeFile}
+            onClearError={clearFileError}
+            openPicker={openPicker}
+            onDrop={handleDrop}
+            onDragOver={handleDragOver}
+            accept="image/jpeg,image/png,image/webp"
+            capture="environment"
+            maxFiles={MAX_FILES}
+            maxBytes={MAX_BYTES}
+          />
+        </div>
+
+        <div className="form-group">
+          <button type="submit" className="btn btn-navy btn-lg" disabled={submitting}>
+            {submitting ? <Spinner size={16} /> : <Camera size={17} />}
+            {submitting ? 'Mengirim...' : 'Kirim Laporan'}
+          </button>
+          <p className="form-note">
+            Setelah dikirim, buka halaman <Link to="/lacak">lacak laporan</Link> untuk melihat status dan foto perbaikan.
+          </p>
+        </div>
       </form>
+    </div>
+  );
+}
+
+function PhotoUpload({
+  files,
+  fileErrors,
+  onAdd,
+  onRemove,
+  onClearError,
+  openPicker,
+  onDrop,
+  onDragOver,
+  accept,
+  capture,
+  maxFiles,
+  maxBytes,
+}) {
+  const [dragActive, setDragActive] = useState(false);
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    onDrop(e);
+    setDragActive(false);
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    setDragActive(true);
+  };
+
+  const handleDragLeave = () => setDragActive(false);
+
+  const handlePaste = (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const images = items
+      .map(item => item.getAsFile())
+      .filter(Boolean)
+      .filter(file => file.type === 'image/jpeg' || file.type === 'image/png' || file.type === 'image/webp');
+
+    if (images.length) {
+      e.preventDefault();
+      onAdd(images);
+    }
+  };
+
+  return (
+    <div className="photo-upload" onDrop={handleDrop} onDragOver={handleDragOver} onDragLeave={handleDragLeave}>
+      <div className={`dropzone${dragActive ? ' active' : ''}`} onClick={openPicker}>
+        <input
+          type="file"
+          accept={accept}
+          multiple
+          capture={capture}
+          style={{ display: 'none' }}
+          id="photo-picker"
+          onChange={e => onAdd(Array.from(e.target.files || []))}
+        />
+        <label htmlFor="photo-picker" className="dropzone-label">
+          <Camera size={32} />
+          <span>Drag & drop foto, atau klik untuk memilih</span>
+          <span className="dropzone-hint">JPG, PNG, atau WEBP</span>
+        </label>
+      </div>
+
+      <div className="photo-preview">
+        {files.map((file, idx) => (
+          <div key={idx} className="photo-thumb">
+            <img src={URL.createObjectURL(file)} alt={file.name} />
+                          <button
+                type="button"
+                className="remove-photo"
+                onClick={e => { e.stopPropagation(); onRemove(file.name); }}
+                aria-label="Hapus"
+              >
+                <Trash size={14} />
+              </button>
+            {fileErrors[file.name] && (
+              <span className="photo-error">{fileErrors[file.name]}</span>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <p className="photo-error-list">
+        {Object.values(fileErrors).filter(Boolean).map((error, idx) => (
+          <Alert key={idx} tone="error">{error}</Alert>
+        ))}
+      </p>
     </div>
   );
 }

@@ -1,486 +1,466 @@
-import { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '@shared/api.js';
-import { saveMyTicket } from '../pages/MyReports.jsx';
 import {
-  AlertTriangle,
-  ArrowRight,
-  Calendar,
-  Camera,
-  CheckCircle,
-  Loader,
-  Lock,
-  MapPin,
-  ShieldCheck,
-  Star,
-  Upload,
-  X,
-} from '@shared/components/icons.jsx';
+  Alert,
+  CopyButton,
+  LoadingCard,
+  Spinner,
+  StatusBadge,
+} from '@shared/components/ui.jsx';
+import { AlertTriangle, ArrowRight, Camera, Check, Trash, Phone } from '@shared/components/icons.jsx';
+import {
+  CATEGORIES,
+  PHONE_DIGITS_MAX,
+  URGENCY_OPTIONS,
+  phoneDigitsError,
+  sanitizePhoneDigits,
+  timeAgo,
+} from '@shared/lib/format.js';
+import { nikError, sanitizeNik } from '@shared/lib/nik.js';
+import WaVerify from './WaVerify.jsx';
 
-const KINDS = [
-  { key: 'keluhan', label: 'Pengaduan Lingkungan', icon: AlertTriangle },
-  { key: 'usulan', label: 'Usulan Perbaikan', icon: Star },
-  { key: 'informasi', label: 'Permintaan Informasi', icon: ShieldCheck },
-];
+const ACCEPTED_MIME = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_FILES = 3;
+const MAX_BYTES = 6 * 1024 * 1024;
 
-const URGENCY_OPTIONS = [
-  { key: 'Rendah', label: 'Biasa' },
-  { key: 'Sedang', label: 'Mendesak' },
-  { key: 'Darurat', label: 'Darurat' },
-];
-
-function toLocalInput(date) {
-  const pad = (value) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours()
-  )}:${pad(date.getMinutes())}`;
+function tipForCategory(category) {
+  const found = CATEGORIES.find(item => item.toLowerCase().replace(/[\s-]+/g, '') === category.toLowerCase().replace(/[\s-]+/g, ''));
+  if (!found) return '';
+  return `Setelah memilih "${found}", langsung masukkan lokasi dan kalimat singkat alasan laporan, misalnya "jalan macet karena sumbatan air".`;
 }
 
-export default function QuickReportForm() {
-  const navigate = useNavigate();
-  const fileInputRef = useRef(null);
-  const [kind, setKind] = useState('keluhan');
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [category, setCategory] = useState('Penerangan');
-  const [urgency, setUrgency] = useState('Sedang');
-  const [incidentAt, setIncidentAt] = useState(toLocalInput(new Date()));
-  const [locationName, setLocationName] = useState('');
-  const [locationDetail, setLocationDetail] = useState('');
-  const [reporterName, setReporterName] = useState('');
-  const [reporterPhone, setReporterPhone] = useState('');
-  const [anonymous, setAnonymous] = useState(true);
-  const [isPrivate, setIsPrivate] = useState(false);
-  const [accessPin, setAccessPin] = useState('');
+export default function QuickReportForm({
+  deferredCategory,
+  deferredLocation,
+  deferredTitle,
+}) {
   const [files, setFiles] = useState([]);
-  const [dragOver, setDragOver] = useState(false);
-  const [errors, setErrors] = useState({});
+  const [fileErrors, setFileErrors] = useState({});
+  const [category, setCategory] = useState(deferredCategory || '');
+  const [title, setTitle] = useState(deferredTitle || '');
+  const [locationName, setLocationName] = useState(deferredLocation?.location_name || '');
+  const [locationDetail, setLocationDetail] = useState(deferredLocation?.location_detail || '');
+  const [description, setDescription] = useState('');
+  const [urgency, setUrgency] = useState(deferredLocation?.urgency || '');
+  const [reporterPhone, setReporterPhone] = useState('');
+  const [nik, setNik] = useState('');
+  const [waToken, setWaToken] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(null);
-  const [gpsState, setGpsState] = useState('');
+  const [error, setError] = useState('');
 
-  function addFiles(next) {
-    const accepted = [];
-    for (const file of next) {
-      if (!file.type.startsWith('image/')) continue;
-      if (file.size > 6 * 1024 * 1024) continue;
-      accepted.push(file);
+  const openPicker = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/jpeg,image/png,image/webp';
+    input.multiple = true;
+    input.capture = 'environment';
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    input.onchange = () => {
+      const added = Array.from(input.files || []);
+      addFiles(added);
+      input.remove();
+    };
+    input.click();
+    input.remove();
+  };
+
+  const addFiles = (incoming) => {
+    const valid = [];
+    const errors = {};
+
+    for (const file of incoming) {
+      if (!file) continue;
+      if (!ACCEPTED_MIME.includes(file.type)) {
+        errors[file.name] = 'Foto hanya boleh JPG, PNG, atau WEBP.';
+        continue;
+      }
+      if (file.size === 0) {
+        errors[file.name] = 'Foto kosong, coba pilih ulang.';
+        continue;
+      }
+      if (file.size > MAX_BYTES) {
+        errors[file.name] = 'Foto maksimal 6 MB.';
+        continue;
+      }
+      if (files.length + valid.length >= MAX_FILES) {
+        errors[file.name] = `Maksimal ${MAX_FILES} foto.`;
+        break;
+      }
+      if (valid.some(item => item.name === file.name && item.size === file.size)) {
+        continue;
+      }
+      valid.push(file);
     }
-    setFiles((current) => {
-      const merged = [...current, ...accepted].slice(0, 3);
-      return merged;
+
+    setFiles(prev => [...prev, ...valid]);
+    setFileErrors(prev => ({ ...prev, ...errors }));
+  };
+
+  const removeFile = (name) => {
+    setFiles(prev => prev.filter(item => item.name !== name));
+    setFileErrors(prev => {
+      const copy = { ...prev };
+      delete copy[name];
+      return copy;
     });
-  }
+  };
 
-  function removeFile(index) {
-    setFiles((current) => current.filter((_, i) => i !== index));
-  }
+  const clearFileError = (name) => {
+    setFileErrors(prev => {
+      const copy = { ...prev };
+      delete copy[name];
+      return copy;
+    });
+  };
 
-  function handleDrop(event) {
-    event.preventDefault();
-    setDragOver(false);
-    addFiles(Array.from(event.dataTransfer?.files || []));
-  }
+  const handleDrop = (e) => {
+    e.preventDefault();
+    const items = Array.from(e.dataTransfer.files || []);
+    addFiles(items);
+  };
 
-  function validate() {
-    const next = {};
-    if (title.trim().length < 5) next.title = 'Topik minimal 5 karakter.';
-    if (description.trim().length < 20) next.description = 'Kronologi minimal 20 karakter.';
-    if (locationName.trim().length < 4) next.locationName = 'Nama jalan/gedung wajib diisi.';
-    if (!files.length) next.photo = 'Minimal 1 foto bukti wajib diunggah.';
-    if (isPrivate && !/^[0-9]{4,6}$/.test(accessPin)) {
-      next.accessPin = 'PIN akses 4-6 digit wajib diisi.';
+  const handleDragOver = (e) => {
+    e.preventDefault();
+  };
+
+  const handlePaste = (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const images = items
+      .map(item => item.getAsFile())
+      .filter(Boolean)
+      .filter(file => ACCEPTED_MIME.includes(file.type) && file.size <= MAX_BYTES && file.size > 0);
+
+    if (images.length) {
+      e.preventDefault();
+      addFiles(images);
     }
-    if (reporterPhone && !/^[0-9+()\-\s]{8,20}$/.test(reporterPhone)) {
-      next.reporterPhone = 'Nomor kontak tidak valid.';
-    }
-    setErrors(next);
-    return Object.keys(next).length === 0;
-  }
+  };
 
-  function useGps() {
-    if (!navigator.geolocation) {
-      setGpsState('Perangkat ini tidak mendukung GPS.');
-      return;
-    }
-    setGpsState('Mengambil lokasi...');
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const { latitude, longitude } = position.coords;
-        setLocationDetail(`Koordinat ${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);
-        setGpsState('Lokasi GPS terpasang.');
-      },
-      () => setGpsState('Izin lokasi ditolak atau tidak tersedia.')
-    );
-  }
+  const phoneMessage = phoneDigitsError(reporterPhone);
+  const nikMessage = nik.trim() ? nikError(nik) : '';
+  const nikOk = urgency === 'Darurat' ? !nikError(nik) : !nikMessage;
+  const waOk = urgency !== 'Darurat' || Boolean(waToken);
+  const canSubmit =
+    category && title.trim() && locationName.trim() && urgency && !phoneMessage && nikOk && waOk && !submitting;
 
-  async function handleSubmit(event) {
-    event.preventDefault();
-    if (!validate()) return;
+  const submit = async () => {
+    if (!canSubmit) return;
+
     setSubmitting(true);
+    setError('');
+
     try {
       const form = new FormData();
-      form.append('title', title.trim());
       form.append('category', category);
-      form.append('locationName', locationName.trim());
-      form.append('locationDetail', locationDetail.trim());
+      form.append('title', title.trim());
+      form.append('location_name', locationName.trim());
+      form.append('location_detail', locationDetail.trim());
       form.append('urgency', urgency);
       form.append('description', description.trim());
-      form.append('reporterName', reporterName.trim() || 'Warga Anonim');
-      form.append('reporterPhone', reporterPhone.trim());
-      form.append('kind', kind);
-      form.append('incidentAt', new Date(incidentAt).toISOString());
-      form.append('anonymous', anonymous ? '1' : '0');
-      form.append('is_private', isPrivate ? '1' : '0');
-      if (isPrivate) form.append('accessPin', accessPin);
-      files.forEach((file) => form.append('photo', file));
-      const response = await api.createReport(form);
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.error || 'Gagal mengirim laporan.');
-      }
-      const body = await response.json();
-      saveMyTicket(body?.ticketCode);
-      setSuccess(body);
-      setTitle('');
-      setDescription('');
-      setLocationName('');
-      setLocationDetail('');
-      setFiles([]);
-      setAccessPin('');
-    } catch (error) {
-      setErrors({ submit: error.message });
+      form.append('reporter_name', 'Warga');
+      form.append('reporter_phone', reporterPhone);
+      if (nik.trim()) form.append('nik', sanitizeNik(nik));
+      if (waToken) form.append('verification_token', waToken);
+      files.forEach(file => form.append('photo', file));
+
+      // api.createReport mengembalikan JSON hasil parse, bukan Response.
+      const data = await api.createReport(form);
+      setSuccess(data);
+    } catch (err) {
+      setError(err.message || 'Gagal mengirim laporan.');
     } finally {
       setSubmitting(false);
     }
-  }
+  };
 
-  if (success) {
-    return (
-      <div className="gov-form-card">
-        <div className="gov-success">
-          <span className="gov-success-badge">
-            <CheckCircle size={14} />
-            Laporan terkirim
-          </span>
-          <h3>Simpan kode tiket Anda</h3>
-          <p>
-            Gunakan kode ini untuk memantau progres penanganan dan memberikan penilaian setelah
-            laporan selesai ditangani.
-          </p>
-          <span className="gov-ticket">{success.ticketCode}</span>
-          <div className="gov-grid-2" style={{ marginTop: 6 }}>
-            <button
-              type="button"
-              className="gov-btn gov-btn-primary gov-btn-block"
-              onClick={() => navigate(`/laporan/${encodeURIComponent(success.ticketCode)}`)}
-            >
-              Lihat bukti laporan
-              <ArrowRight size={16} />
-            </button>
-            <button
-              type="button"
-              className="gov-btn gov-btn-outline gov-btn-block"
-              onClick={() => setSuccess(null)}
-            >
-              Buat laporan lain
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const suggested = category ? tipForCategory(category) : null;
 
   return (
-    <form className="gov-form-card" onSubmit={handleSubmit} noValidate>
-      <div className="gov-form-head">
-        <h2>Laporkan Sekarang</h2>
-        <span>Tanpa akun &middot; Tanpa biaya</span>
-      </div>
-
-      <div className="gov-tabs" role="radiogroup" aria-label="Jenis laporan">
-        {KINDS.map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              role="radio"
-              aria-checked={kind === item.key}
-              className={`gov-tab${kind === item.key ? ' is-active' : ''}`}
-              onClick={() => setKind(item.key)}
-            >
-              <Icon size={15} />
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
-
-      <div className={`gov-field${errors.title ? ' is-error' : ''}`}>
-        <div className="gov-field-label">
-          <span>Judul Laporan</span>
-          <small>{title.length}/120</small>
-        </div>
-        <input
-          type="text"
-          value={title}
-          onChange={(event) => setTitle(event.target.value)}
-          placeholder="Contoh: Lampu jalan padam di Jl. Melati"
-          maxLength={120}
-        />
-        {errors.title && <div className="gov-field-error">{errors.title}</div>}
-      </div>
-
-      <div className={`gov-field${errors.description ? ' is-error' : ''}`}>
-        <div className="gov-field-label">
-          <span>Uraian Lengkap</span>
-          <small style={{ color: description.trim().length >= 20 ? 'var(--gov-soft-ink)' : undefined }}>
-            {description.trim().length}/20
-          </small>
-        </div>
-        <textarea
-          value={description}
-          onChange={(event) => setDescription(event.target.value)}
-          placeholder="Jelaskan apa yang terjadi, kapan, dan dampaknya bagi warga."
-        />
-        {errors.description && <div className="gov-field-error">{errors.description}</div>}
-      </div>
-
-      <div className="gov-grid-3">
-        <div className="gov-field">
-          <div className="gov-field-label">
-            <span>
-              <Calendar size={13} /> Tanggal Kejadian
-            </span>
-          </div>
-          <input
-            type="datetime-local"
-            value={incidentAt}
-            onChange={(event) => setIncidentAt(event.target.value)}
-          />
-        </div>
-        <div className="gov-field">
-          <div className="gov-field-label">
-            <span>Kategori Masalah</span>
-          </div>
-          <select value={category} onChange={(event) => setCategory(event.target.value)}>
-            <option value="Penerangan">Penerangan</option>
-            <option value="Jalan & Trotoar">Infrastruktur (Jalan &amp; Trotoar)</option>
-            <option value="Drainase & Kebersihan">Kebersihan &amp; Drainase</option>
-            <option value="Gedung & Fasilitas Umum">Fasilitas Umum</option>
-          </select>
-        </div>
-        <div className="gov-field">
-          <div className="gov-field-label">
-            <span>Tingkat Urgensi</span>
-          </div>
-          <select value={urgency} onChange={(event) => setUrgency(event.target.value)}>
-            {URGENCY_OPTIONS.map((item) => (
-              <option key={item.key} value={item.key}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <div className={`gov-field${errors.locationName ? ' is-error' : ''}`}>
-        <div className="gov-field-label">
-          <span>
-            <MapPin size={13} /> Lokasi Kejadian
-          </span>
-          <button type="button" className="gov-inline-btn" onClick={useGps}>
-            <MapPin size={12} />
-            Pin Lokasi
-          </button>
-        </div>
-        <input
-          type="text"
-          value={locationName}
-          onChange={(event) => setLocationName(event.target.value)}
-          placeholder="Nama jalan / gedung"
-        />
-        {errors.locationName && <div className="gov-field-error">{errors.locationName}</div>}
-      </div>
-
-      <div className="gov-field">
-        <div className="gov-field-label">
-          <span>Detail Lokasi / Patokan</span>
-        </div>
-        <input
-          type="text"
-          value={locationDetail}
-          onChange={(event) => setLocationDetail(event.target.value)}
-          placeholder="Depan warung, dekat simpang, atau koordinat GPS"
-        />
-        {gpsState && <div className="gov-gps-note">{gpsState}</div>}
-      </div>
-
-      <div className="gov-grid-2">
-        <div className="gov-field">
-          <div className="gov-field-label">
-            <span>Nama Pelapor (opsional)</span>
-          </div>
-          <input
-            type="text"
-            value={reporterName}
-            onChange={(event) => setReporterName(event.target.value)}
-            placeholder="Kosongkan untuk anonim"
-          />
-        </div>
-        <div className={`gov-field${errors.reporterPhone ? ' is-error' : ''}`}>
-          <div className="gov-field-label">
-            <span>Kontak / WhatsApp (opsional)</span>
-          </div>
-          <input
-            type="tel"
-            value={reporterPhone}
-            onChange={(event) => setReporterPhone(event.target.value)}
-            placeholder="08xx-xxxx-xxxx"
-          />
-          {errors.reporterPhone && <div className="gov-field-error">{errors.reporterPhone}</div>}
-        </div>
-      </div>
-
-      <div className={`gov-field${errors.photo ? ' is-error' : ''}`}>
-        <div className="gov-field-label">
-          <span>
-            <Camera size={13} /> Bukti Foto / Video
-          </span>
-          <small>Hingga 3 foto, maks 6 MB</small>
-        </div>
-        {files.length ? (
-          <div style={{ display: 'grid', gap: 8 }}>
-            {files.map((file, index) => (
-              <div key={`${file.name}-${index}`} className="gov-preview">
-                <img src={URL.createObjectURL(file)} alt={`Pratinjau ${file.name}`} />
-                <div>
-                  <strong>{file.name}</strong>
-                  <small>{Math.round(file.size / 1024)} KB</small>
-                </div>
-                <button
-                  type="button"
-                  className="gov-link-btn"
-                  onClick={() => removeFile(index)}
-                  aria-label={`Hapus ${file.name}`}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            ))}
-            {files.length < 3 && (
-              <button
-                type="button"
-                className="gov-inline-btn"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload size={12} />
-                Tambah foto
-              </button>
-            )}
-          </div>
-        ) : (
-          <label
-            className={`gov-dropzone${dragOver ? ' is-over' : ''}`}
-            onDragOver={(event) => {
-              event.preventDefault();
-              setDragOver(true);
-            }}
-            onDragLeave={() => setDragOver(false)}
-            onDrop={handleDrop}
-          >
-            <Upload size={22} />
-            <strong>Seret &amp; lepas foto di sini</strong>
-            <span>atau klik untuk memilih dari perangkat</span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={(event) => addFiles(Array.from(event.target.files || []))}
-            />
-          </label>
-        )}
-        {errors.photo && <div className="gov-field-error">{errors.photo}</div>}
-      </div>
-
-      <div className="gov-privacy">
-        <label className="gov-privacy-card">
-          <input
-            type="checkbox"
-            checked={anonymous}
-            onChange={(event) => setAnonymous(event.target.checked)}
-          />
-          <strong>Anonim</strong>
-          <small>Nama pelapor disembunyikan dari publik.</small>
-        </label>
-        <label className="gov-privacy-card">
-          <input
-            type="checkbox"
-            checked={isPrivate}
-            onChange={(event) => setIsPrivate(event.target.checked)}
-          />
-          <strong>Rahasia</strong>
-          <small>Laporan hanya diakses petugas berwenang.</small>
-        </label>
-      </div>
-
-      {isPrivate && (
-        <div className={`gov-field${errors.accessPin ? ' is-error' : ''}`}>
-          <div className="gov-field-label">
-            <span>
-              <Lock size={13} /> PIN Akses (4-6 digit)
-            </span>
-          </div>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={accessPin}
-            onChange={(event) => setAccessPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
-            placeholder="Hanya Anda dan petugas yang mengetahui"
-          />
-          {errors.accessPin && <div className="gov-field-error">{errors.accessPin}</div>}
-        </div>
-      )}
-
-      {urgency === 'Darurat' && (
-        <div className="gov-notice">
-          <AlertTriangle size={17} />
-          <p>
-            Untuk kejadian darurat yang mengancam keselamatan, hubungi <a href="tel:112">112</a>{' '}
-            terlebih dahulu. Laporan ini tetap diproses dengan tenggat 4 jam.
-          </p>
-        </div>
-      )}
-
-      <div className="gov-reminder">
-        <ShieldCheck size={18} />
+    <section className="quick-form" aria-label="Form laporan cepat">
+      <div className="quick-form-head">
+        <h2>Laporkan masalah dari HP</h2>
         <p>
-          Jangan Takut Lapor, Semua Layanan Gratis! Identitas Anda terlindungi sepenuhnya dan tidak
-          ada pungutan biaya apa pun.
+          Pilih foto, pilih kategori, dan masukkan lokasi. Nama jalan atau lingkungan wajib diisi;
+          RT/RW atau titik GPS opsional, membantu kami menemukan lokasi dengan lebih tepat.
         </p>
       </div>
 
-      {errors.submit && <div className="gov-error">{errors.submit}</div>}
+      {error && <Alert tone="error" title="Gagal mengirim">{error}</Alert>}
 
-      <button
-        type="submit"
-        className="gov-btn gov-btn-primary gov-btn-lg gov-btn-block"
-        disabled={submitting}
-      >
-        {submitting ? (
-          <>
-            <Loader size={16} className="gov-spin" />
-            Mengirim...
-          </>
-        ) : (
-          <>
-            Kirim Laporan Sekarang
-            <ArrowRight size={17} />
-          </>
-        )}
-      </button>
-    </form>
+      {success && (
+        <Alert tone="success" title="Laporan terkirim">
+          <p>Berikut bukti tiket Anda. Simpan atau kirim ke diri sendiri agar tidak hilang.</p>
+          <div className="quick-proof">
+            <span className="ticket-code ticket-code-lg">{success.ticketCode}</span>
+            <a
+              href="/lacak"
+              className="btn btn-navy btn-sm"
+            >
+              Lihat status laporan <ArrowRight size={14} />
+            </a>
+            <CopyButton text={success.ticketCode} label="Salin kode tiket" />
+          </div>
+          {success.report && (
+            <p className="quick-proof-sub">
+              Lokasi: <strong>{success.report.location_name}</strong>
+              {success.report.location_detail && <> — {success.report.location_detail}</>}
+              {' · '}
+              status: <strong>{success.report.status}</strong>
+            </p>
+          )}
+        </Alert>
+      )}
+
+      {!success && (
+        <>
+          <div className="quick-field">
+            <label className="field-label" id="qr-category-label">
+              Kategori <span aria-hidden="true">*</span>
+              <span className="field-hint">Saat ini ditemukan: {CATEGORIES.slice(0, 3).join(', ')}</span>
+            </label>
+            <select
+              value={category}
+              onChange={e => setCategory(e.target.value)}
+              aria-labelledby="qr-category-label"
+            >
+              <option value="">Pilih kategori laporan</option>
+              {CATEGORIES.map(cat => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+            </select>
+            {suggested && (
+              <p className="quick-suggestion">
+                Petunjuk: {suggested}
+              </p>
+            )}
+          </div>
+
+          <div className="quick-field">
+            <label className="field-label" id="qr-title-label">
+              Judul singkat <span aria-hidden="true">*</span>
+            </label>
+            <input
+              type="text"
+              value={title}
+              onChange={e => setTitle(e.target.value)}
+              placeholder="Contoh: Jalan macet karena sumbatan air"
+              maxLength={120}
+              aria-labelledby="qr-title-label"
+            />
+            {title.trim().length > 90 && (
+              <span className="quick-char-count">{title.length}/120</span>
+            )}
+          </div>
+
+          <div className="quick-field">
+            <label className="field-label" id="qr-location-label">
+              Lokasi <span aria-hidden="true">*</span>
+              <span className="field-hint">Nama jalan wajib; RT/RW atau titik GPS opsional</span>
+            </label>
+            <div className="quick-location-row">
+              <input
+                type="text"
+                value={locationName}
+                onChange={e => setLocationName(e.target.value)}
+                placeholder="Jalan..."
+                maxLength={80}
+                aria-labelledby="qr-location-label"
+                className="quick-location-main"
+              />
+              <input
+                type="text"
+                value={locationDetail}
+                onChange={e => setLocationDetail(e.target.value)}
+                placeholder="RT/RW atau titik GPS (opsional)"
+                maxLength={80}
+                aria-label="Detil lokasi opsional (RT/RW atau GPS)"
+                className="quick-location-detail"
+                onPaste={handlePaste}
+              />
+            </div>
+            <p className="quick-location-hint">
+              Contoh: <code>Jl. Melati No. 12</code>, <code>Gang Anggrek RT 02 RW 01</code>,
+              atau <code>6.9123, 106.8234</code>.
+            </p>
+          </div>
+
+          <div className="quick-field">
+            <label className="field-label" id="qr-photos-label">
+              Foto bukti <span aria-hidden="true">*</span>
+              <span className="field-hint">Maksimal {MAX_FILES} file, {MAX_BYTES / 1024 / 1024} MB per file</span>
+            </label>
+            <div className="quick-photos-wrap" onDrop={handleDrop} onDragOver={handleDragOver}>
+              <button type="button" className="quick-picker-btn" onClick={openPicker}>
+                <Camera size={32} />
+                <span>Pilih dari kamera atau galeri</span>
+                <span className="quick-drop-hint">JPG, PNG, atau WEBP</span>
+              </button>
+
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                capture="environment"
+                style={{ display: 'none' }}
+                id="quick-report-photos"
+                aria-label="Pilih foto bukti"
+                onChange={e => addFiles(Array.from(e.target.files || []))}
+              />
+
+              <div className="quick-photos">
+                {files.map(file => (
+                  <div key={file.name} className="quick-photo-item">
+                    <span className="quick-photo-check" title="Foto sebelumnya">
+                      <Check size={14} />
+                    </span>
+                    <span className="quick-photo-name">{file.name}</span>
+                    <span className="quick-photo-size">{(file.size / 1024 / 1024).toFixed(1)} MB</span>
+                    {fileErrors[file.name] && (
+                      <span className="quick-photo-error">{fileErrors[file.name]}</span>
+                    )}
+                    <button
+                      type="button"
+                      className="quick-photo-remove"
+                      onClick={() => removeFile(file.name)}
+                      aria-label="Hapus"
+                    >
+                      <Trash size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <p className="quick-upload-rules">
+              Jika picker diblok, izinkan akses kamera/galeri pada perangkat atau ketik angka koordinat di kolom lokasi.
+              Foto tidak didukung dengan baik dari clipboard tanpa izin akses file.
+            </p>
+          </div>
+
+          <div className="quick-field">
+            <label className="field-label" id="qr-description-label">
+              Deskripsi singkat
+            </label>
+            <textarea
+              rows={3}
+              value={description}
+              onChange={e => setDescription(e.target.value)}
+              placeholder="Apa yang terlihat? Kapan terjadinya?"
+            />
+          </div>
+
+          <div className="quick-field">
+            <span className="field-label" id="qr-urgency-label">
+              Tingkat urgensi <span aria-hidden="true">*</span>
+              <span className="field-hint">dasar prioritas penanganan</span>
+            </span>
+            <div className="urgency-options" role="radiogroup" aria-labelledby="qr-urgency-label" aria-describedby="qr-urgency-help">
+              {URGENCY_OPTIONS.map(item => {
+                const selected = urgency === item.value;
+                return (
+                  <label key={item.value} className={`urgency-option urgency-tone-${item.tone} ${selected ? 'is-selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="urgency"
+                      value={item.value}
+                      checked={selected}
+                      onChange={() => setUrgency(item.value)}
+                    />
+                    <span className={`urgency-marker urgency-${item.value.toLowerCase()}`} aria-hidden="true">
+                      <span className="urgency-marker-dot" />
+                    </span>
+                    <span className="urgency-text">
+                      <strong>{item.label} · {item.headline}</strong>
+                      <small>{item.description}</small>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            <p className="urgency-help" id="qr-urgency-help">
+              Pilih sesuai kondisi saat ini. Ragu di antara dua pilihan? Pilih <strong>Sedang</strong>;
+              petugas akan menyesuaikan prioritas setelah verifikasi.
+            </p>
+          </div>
+
+          <div className="quick-field">
+            <label className="field-label" id="qr-phone-label">
+              Nomor HP / WhatsApp <span aria-hidden="true">*</span>
+              <span className="field-hint">Wajib untuk notifikasi status via WhatsApp</span>
+            </label>
+            <input
+              type="tel"
+              value={reporterPhone}
+              onChange={e => {
+                setReporterPhone(sanitizePhoneDigits(e.target.value));
+                setWaToken('');
+              }}
+              placeholder="081234567890"
+              maxLength={PHONE_DIGITS_MAX}
+              inputMode="numeric"
+              pattern="[0-9]*"
+              autoComplete="tel"
+              aria-labelledby="qr-phone-label"
+            />
+            {phoneMessage && reporterPhone && (
+              <p className="field-error">{phoneMessage}</p>
+            )}
+            <p className="quick-field-hint">
+              Hanya angka 0-9, 8–16 digit, tanpa spasi atau tanda baca. Contoh: 081234567890.
+            </p>
+          </div>
+
+          <div className="quick-field">
+            <label className="field-label" htmlFor="qr-nik">
+              NIK (sesuai KTP){' '}
+              {urgency === 'Darurat' ? <span aria-hidden="true">*</span> : null}
+              <span className="field-hint">{urgency === 'Darurat' ? 'wajib untuk Darurat' : 'opsional'}</span>
+            </label>
+            <input
+              id="qr-nik"
+              type="text"
+              value={nik}
+              onChange={e => setNik(sanitizeNik(e.target.value))}
+              placeholder="16 digit, mis. 3171234567890001"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={16}
+            />
+            {nikMessage && <p className="field-error">{nikMessage}</p>}
+            <p className="quick-field-hint">
+              16 digit: kode wilayah (6), tanggal lahir (6), nomor urut (4). Tidak ditampilkan ke publik.
+            </p>
+          </div>
+
+          {urgency === 'Darurat' && (
+            <WaVerify phone={reporterPhone} token={waToken} onVerified={setWaToken} />
+          )}
+
+          <button
+            type="submit"
+            className="btn btn-navy btn-lg"
+            disabled={!canSubmit}
+            onClick={submit}
+          >
+            {submitting ? <Spinner size={16} /> : <Phone size={17} />}
+            {submitting ? 'Mengirim…' : 'Kirim laporan'}
+          </button>
+
+          <p className="quick-submit-note">
+            Setelah dikirim, buka halaman{' '}
+            <Link to="/lacak">lacak laporan</Link> untuk melihat status dan foto perbaikan.
+          </p>
+        </>
+      )}
+
+      <p className="quick-meta">
+        Petunjuk tambahan: jika HP lain memberi masukan, catat kode tiket dan komentar langsung di halaman lacak atau
+        tulis ulang di sini. Kode tiket adalah salah satu opsi pelacak laporan; Anda juga bisa mencari
+        dari kategori dan lokasi laporan publik.
+      </p>
+    </section>
   );
 }

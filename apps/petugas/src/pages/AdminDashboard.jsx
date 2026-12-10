@@ -503,6 +503,7 @@ export default function AdminDashboard() {
   const [selected, setSelected] = useState(null);
   const [notice, setNotice] = useState('');
   const [lastSync, setLastSync] = useState(null);
+  const [sync, setSync] = useState(null);
 
   const load = useCallback(
     async (showSpinner = false) => {
@@ -538,6 +539,32 @@ export default function AdminDashboard() {
       load(false);
     }, [load])
   );
+
+  // Kesehatan antrean sinkronisasi: satu-satunya cara melihat bahwa data portal
+  // warga tertinggal tanpa membuka log server.
+  const loadSync = useCallback(async () => {
+    try {
+      setSync(await api.adminSyncHealth());
+    } catch {
+      setSync(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSync();
+    const timer = setInterval(loadSync, 60_000);
+    return () => clearInterval(timer);
+  }, [loadSync]);
+
+  async function retrySync() {
+    try {
+      const result = await api.adminSyncRetry();
+      setNotice(`Mengirim ulang ${result.retried} entri sinkronisasi.`);
+      loadSync();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
 
   const stats = data?.stats || {};
   const activeFilterCount = useMemo(
@@ -587,6 +614,27 @@ export default function AdminDashboard() {
       </section>
 
       <div className="container dash-body">
+        {sync && !sync.healthy && (
+          <div className={`sync-health ${sync.dead > 0 ? 'is-bad' : 'is-warn'}`} role="status">
+            <AlertTriangle size={18} />
+            <div>
+              <strong>Sinkronisasi ke portal warga tertinggal</strong>
+              <p>
+                {sync.queued} entri menunggu, {sync.dead} gagal permanen
+                {sync.oldestAgeSeconds
+                  ? `, tertua ${Math.max(1, Math.round(sync.oldestAgeSeconds / 60))} menit`
+                  : ''}
+                . Pastikan portal pasangan hidup dan token sinkronisasi sama.
+              </p>
+              {sync.lastError && <small>{sync.lastError}</small>}
+            </div>
+            {sync.dead > 0 && (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={retrySync}>
+                <Refresh size={15} /> Kirim ulang
+              </button>
+            )}
+          </div>
+        )}
         <div className="dash-toolbar">
           <div className="dash-search">
             <Search size={17} />

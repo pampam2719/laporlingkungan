@@ -62,6 +62,15 @@ export default function Transparency() {
 
       {data && (
         <>
+          <div style={{ marginBottom: 16 }}>
+            <a
+              className="btn btn-ghost btn-sm"
+              href="/api/open-data/reports.csv"
+              download
+            >
+              Unduh data terbuka (CSV)
+            </a>
+          </div>
           <div className="transparency-kpis">
             <StatCard
               label="Total laporan"

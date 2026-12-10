@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useRef, useState, useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '@shared/api.js';
 import { useLiveUpdates } from '@shared/hooks/useLiveUpdates.js';
@@ -20,6 +20,7 @@ import {
   Calendar,
   CheckCircle,
   MapPin,
+  Search,
   Star,
   User,
   Wrench,
@@ -28,6 +29,11 @@ import { Timeline } from './Track.jsx';
 
 export default function ReportProof() {
   const { code } = useParams();
+  const codeRef = useRef(code);
+  useEffect(() => { codeRef.current = code; }, [code]);
+
+  const looksValid = (value) => /^#LPR-\\d{4}-\\d{3}$/i.test(String(value ?? '').trim());
+
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -44,6 +50,13 @@ export default function ReportProof() {
   const [commentName, setCommentName] = useState('');
   const [commentBusy, setCommentBusy] = useState(false);
   const [commentError, setCommentError] = useState('');
+  const [dataBusy, setDataBusy] = useState(false);
+  const [dataMessage, setDataMessage] = useState('');
+  const [dataError, setDataError] = useState('');
+  const [eraseBusy, setEraseBusy] = useState(false);
+  const [eraseConfirm, setEraseConfirm] = useState('');
+  const [eraseMessage, setEraseMessage] = useState('');
+  const [eraseError, setEraseError] = useState('');
 
   const load = useCallback(
     async (silent = false) => {
@@ -75,8 +88,19 @@ export default function ReportProof() {
   );
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!code || !looksValid(code)) {
+      if (!code) {
+        setData(null);
+        setError('Masukkan kode tiket terlebih dahulu.');
+      } else {
+        setData(null);
+        setError('Format kode tiket tidak dikenal. Gunakan kode seperti #LPR-2026-004.');
+      }
+      setLoading(false);
+    } else {
+      load();
+    }
+  }, [code]);
 
   const connected = useLiveUpdates(
     useCallback(
@@ -156,6 +180,49 @@ export default function ReportProof() {
     }
   }
 
+  async function downloadData() {
+    setDataBusy(true);
+    setDataError('');
+    setDataMessage('');
+    try {
+      const payload = await api.myData(code);
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `data-laporan-${code}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setDataMessage('Data pribadi Anda berhasil diunduh.');
+    } catch (err) {
+      setDataError(err.message);
+    } finally {
+      setDataBusy(false);
+    }
+  }
+
+  async function eraseData() {
+    if (eraseConfirm.trim().toUpperCase() !== 'HAPUS') {
+      setEraseError('Ketik HAPUS untuk mengonfirmasi.');
+      return;
+    }
+    setEraseBusy(true);
+    setEraseError('');
+    setEraseMessage('');
+    try {
+      await api.eraseData(code, eraseConfirm.trim());
+      setEraseMessage('Data pribadi Anda telah dihapus/anonimkan. Laporan tetap tersimpan untuk statistik.');
+      setEraseConfirm('');
+      load(true);
+    } catch (err) {
+      setEraseError(err.message);
+    } finally {
+      setEraseBusy(false);
+    }
+  }
+
   const report = data?.report;
   const shareUrl =
     report && typeof window !== 'undefined'
@@ -180,7 +247,7 @@ export default function ReportProof() {
               type="password"
               inputMode="numeric"
               value={pin}
-              onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
+              onChange={(event) => setPin(event.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
               placeholder="Masukkan PIN"
             />
           </div>
@@ -477,6 +544,51 @@ export default function ReportProof() {
                   <h3>Timeline penanganan</h3>
                 </div>
                 <Timeline items={data.timeline} />
+              </div>
+
+              <div className="panel">
+                <div className="panel-head">
+                  <h3>Hak data Anda</h3>
+                  <span className="panel-sub">Privasi pelapor</span>
+                </div>
+                <p className="proof-note" style={{ marginBottom: 10 }}>
+                  Unduh salinan data pribadi yang tersimpan, atau minta penghapusan identitas Anda
+                  (laporan tetap ada untuk statistik).
+                </p>
+                <div className="help-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={dataBusy}
+                    onClick={downloadData}
+                  >
+                    {dataBusy ? 'Mengunduh…' : 'Unduh data saya (JSON)'}
+                  </button>
+                </div>
+                {dataMessage && <Alert tone="info">{dataMessage}</Alert>}
+                {dataError && <Alert tone="error">{dataError}</Alert>}
+                <div style={{ marginTop: 12 }}>
+                  <label className="field">
+                    <span className="field-label">Ketik HAPUS untuk konfirmasi</span>
+                    <input
+                      type="text"
+                      value={eraseConfirm}
+                      onChange={(event) => setEraseConfirm(event.target.value)}
+                      placeholder="HAPUS"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={eraseBusy}
+                    onClick={eraseData}
+                    style={{ marginTop: 8 }}
+                  >
+                    {eraseBusy ? 'Memproses…' : 'Hapus data pribadi saya'}
+                  </button>
+                </div>
+                {eraseMessage && <Alert tone="info">{eraseMessage}</Alert>}
+                {eraseError && <Alert tone="error">{eraseError}</Alert>}
               </div>
             </aside>
           </div>

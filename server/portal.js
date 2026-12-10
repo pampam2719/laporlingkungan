@@ -47,7 +47,12 @@ app.disable('x-powered-by');
 
 // Teruskan permintaan API (termasuk SSE /api/events) ke server API.
 function proxyToApi(req, res) {
-  const headers = { ...req.headers, host: API_URL.host };
+  const headers = {
+    ...req.headers,
+    host: API_URL.host,
+    'x-forwarded-host': req.headers.host || req.headers['x-forwarded-host'],
+    'x-forwarded-proto': req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http'),
+  };
   delete headers['accept-encoding'];
 
   const proxyReq = http.request(
@@ -83,6 +88,6 @@ app.use(express.static(config.dir, { index: false, maxAge: '1h' }));
 // Semua rute lain dilayani SPA portal ini.
 app.get('*', (_req, res) => res.sendFile(indexFile));
 
-app.listen(port, () => {
+app.listen(port, process.env.PORTAL_HOST || '0.0.0.0', () => {
   console.log(`${config.label} berjalan di http://localhost:${port} → API ${API_URL.href}`);
 });

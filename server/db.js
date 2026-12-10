@@ -74,7 +74,8 @@ const SCHEMA = `
     incident_at TEXT,
     anonymous INTEGER NOT NULL DEFAULT 1,
     is_private INTEGER NOT NULL DEFAULT 0,
-    access_pin_hash TEXT
+    access_pin_hash TEXT,
+    nik TEXT
   );
 
   CREATE TABLE IF NOT EXISTS report_logs (
@@ -116,6 +117,30 @@ const SCHEMA = `
     expires_at TEXT NOT NULL
   );
 
+  -- Akun warga kota. Laporan privat hanya boleh dibuat oleh pemilik akun ini,
+  -- sehingga isi laporan bisa dipertanggungjawabkan ke warga terdaftar tanpa
+  -- memaksa warga membuka identitasnya di ruang publik.
+  CREATE TABLE IF NOT EXISTS residents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nik TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    email TEXT,
+    address TEXT,
+    password_hash TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS resident_sessions (
+    token TEXT PRIMARY KEY,
+    resident_id INTEGER NOT NULL REFERENCES residents(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_resident_sessions_owner ON resident_sessions(resident_id);
+
   CREATE TABLE IF NOT EXISTS counters (
     year INTEGER PRIMARY KEY,
     last_seq INTEGER NOT NULL
@@ -146,6 +171,83 @@ const SCHEMA = `
     created_at TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT
+  );
+
+  -- Kabar tindak lanjut untuk pelapor (WhatsApp/e-mail). Dikirim oleh worker
+  -- di dalam proses API, dengan percobaan ulang dan status yang bisa diaudit.
+  CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_code TEXT,
+    channel TEXT NOT NULL,
+    target TEXT,
+    template TEXT NOT NULL,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    sent_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_notifications_status ON notifications(status);
+  CREATE INDEX IF NOT EXISTS idx_notifications_ticket ON notifications(ticket_code);
+
+  -- Verifikasi kontak (OTP 6 digit) sebelum pelapor menerima kabar WhatsApp.
+  CREATE TABLE IF NOT EXISTS contact_otps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_code TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL,
+    verified_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_contact_otps_ticket ON contact_otps(ticket_code);
+
+  -- Verifikasi nomor WhatsApp sebelum laporan "Darurat" dapat dikirim.
+  -- Token hanya aktif 30 menit dan sekali pakai.
+  CREATE TABLE IF NOT EXISTS phone_verifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    token TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL,
+    verified_at TEXT,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_phone_verifications_phone ON phone_verifications(phone);
+
+  -- Permintaan hak subjek data (akses/penghapusan) dari pelapor.
+  CREATE TABLE IF NOT EXISTS data_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL UNIQUE,
+    ticket_code TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('access', 'delete')),
+    status TEXT NOT NULL,
+    note TEXT,
+    created_at TEXT NOT NULL
+  );
+
+  -- Ringkasan metrik harian: angka /api/metrics tidak hilang saat proses restart.
+  CREATE TABLE IF NOT EXISTS metrics_daily (
+    day TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    p95_ms INTEGER NOT NULL,
+    reports INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  -- Jejak siapa membuka data kontak pelapor, untuk akuntabilitas internal.
+  CREATE TABLE IF NOT EXISTS contact_access_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_code TEXT,
+    actor_id INTEGER,
+    actor_name TEXT,
+    reason TEXT,
+    created_at TEXT NOT NULL
   );
 `;
 
@@ -193,6 +295,37 @@ function migrate() {
   }
   if (!reportColumns.includes('is_private')) {
     db.exec('ALTER TABLE reports ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0');
+  }
+  // Pemilik akun warga untuk laporan privat. Tidak ikut disinkronkan karena id
+  // akun hanya berlaku di database portal warga.
+  if (!reportColumns.includes('resident_id')) {
+    db.exec('ALTER TABLE reports ADD COLUMN resident_id INTEGER');
+  }
+
+  // Titik peta (dipilih pelapor) + wilayah hasil reverse geocode.
+  if (!reportColumns.includes('lat')) {
+    db.exec('ALTER TABLE reports ADD COLUMN lat REAL');
+  }
+  if (!reportColumns.includes('lng')) {
+    db.exec('ALTER TABLE reports ADD COLUMN lng REAL');
+  }
+  if (!reportColumns.includes('location_area')) {
+    db.exec('ALTER TABLE reports ADD COLUMN location_area TEXT');
+  }
+
+  // Apakah kontak pelapor sudah diverifikasi lewat OTP.
+  if (!reportColumns.includes('contact_verified')) {
+    db.exec('ALTER TABLE reports ADD COLUMN contact_verified INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Penanda kapan data pribadi pelapor dianonimkan oleh kebijakan retensi.
+  if (!reportColumns.includes('anonymized_at')) {
+    db.exec('ALTER TABLE reports ADD COLUMN anonymized_at TEXT');
+  }
+
+  // NIK pelapor: wajib untuk laporan Darurat, dipakai memverifikasi identitas.
+  if (!reportColumns.includes('nik')) {
+    db.exec('ALTER TABLE reports ADD COLUMN nik TEXT');
   }
 }
 
@@ -277,6 +410,29 @@ export function publicStats() {
 
 function seed() {
   const userCount = db.prepare('SELECT COUNT(*) AS total FROM users').get().total;
+  // SEED_DEMO=0 dipakai di produksi: tidak ada akun ber-password publik
+  // (demo1234) dan tidak ada laporan contoh. Admin pertama dibuat dari env.
+  const demo = String(process.env.SEED_DEMO ?? '1') !== '0';
+
+  if (!demo) {
+    if (userCount === 0) {
+      const email = String(process.env.SEED_ADMIN_EMAIL || '').trim().toLowerCase();
+      const password = String(process.env.SEED_ADMIN_PASSWORD || '');
+      if (email && password.length >= 12) {
+        db.prepare(
+          `INSERT INTO users (name, email, phone, position, specialty, password_hash, role, created_at)
+           VALUES (?, ?, NULL, 'Administrator Kota', NULL, ?, 'admin', ?)`
+        ).run('Admin Kota', email, bcrypt.hashSync(password, 10), new Date().toISOString());
+      } else {
+        console.warn(
+          '[seed] SEED_DEMO=0 tetapi SEED_ADMIN_EMAIL/SEED_ADMIN_PASSWORD (min. 12 karakter) belum diisi: ' +
+            'belum ada akun staf, jadi portal petugas belum bisa dipakai.'
+        );
+      }
+    }
+    return;
+  }
+
   if (userCount === 0) {
     const passwordHash = bcrypt.hashSync('demo1234', 10);
     const insert = db.prepare(

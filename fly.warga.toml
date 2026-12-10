@@ -1,0 +1,30 @@
+# Portal warga + database warga. Region sengaja berbeda dari petugas
+# supaya kedua database benar-benar terpisah dan hanya tersinkron lewat API.
+app = "laporlingkungan-warga"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  PORTAL_DIR = "/app/dist/warga"
+  DB_FILE = "/data/warga.db"
+  UPLOAD_DIR = "/data/uploads"
+  TRUST_PROXY = "1"
+  COOKIE_SECURE = "1"
+  SEED_DEMO = "1"
+  WA_VERIFY_REQUIRED = "0"
+  OTP_DEBUG = "1"
+
+[[mounts]]
+  source = "warga_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 1

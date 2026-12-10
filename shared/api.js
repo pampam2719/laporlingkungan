@@ -1,7 +1,17 @@
 const jsonHeaders = { 'Content-Type': 'application/json' };
 
 async function request(path, options = {}) {
-  const res = await fetch(path, { credentials: 'same-origin', ...options });
+  let res;
+  try {
+    res = await fetch(path, { credentials: 'same-origin', ...options });
+  } catch (cause) {
+    // Jaringan putus atau server tidak terjangkau. Penanda `offline` dipakai
+    // form warga untuk menyimpan draf, bukan untuk menampilkan error biasa.
+    const error = new Error('Tidak dapat menghubungi server. Periksa koneksi Anda lalu coba lagi.');
+    error.offline = true;
+    error.cause = cause;
+    throw error;
+  }
   const text = await res.text();
   let data = {};
   try {
@@ -51,6 +61,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   transparency: () => request('/api/public/transparency'),
+  myData: (code) => request(`/api/public/track/${encodeURIComponent(code)}/my-data`),
+  eraseData: (code, confirm) =>
+    request(`/api/public/track/${encodeURIComponent(code)}/erase`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ confirm }),
+    }),
   similarReports: (params = {}) => {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([key, value]) => {
@@ -66,6 +83,27 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   createReport: (formData) => request('/api/reports', { method: 'POST', body: formData }),
+  requestWaCode: (phone) =>
+    request('/api/public/verify/request', {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ phone }),
+    }),
+  confirmWaCode: (phone, code) =>
+    request('/api/public/verify/confirm', {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ phone, code }),
+    }),
+
+  // Akun warga kota (wajib untuk laporan privat).
+  residentMe: () => request('/api/resident/me'),
+  residentRegister: (payload) =>
+    request('/api/resident/register', { method: 'POST', headers: jsonHeaders, body: JSON.stringify(payload) }),
+  residentLogin: (payload) =>
+    request('/api/resident/login', { method: 'POST', headers: jsonHeaders, body: JSON.stringify(payload) }),
+  residentLogout: () => request('/api/resident/logout', { method: 'POST' }),
+  residentReports: () => request('/api/resident/reports'),
 
   me: () => request('/api/auth/me'),
   login: (email, password) =>
@@ -100,6 +138,9 @@ export const api = {
       headers: jsonHeaders,
       body: JSON.stringify({ technicianId }),
     }),
+
+  adminSyncHealth: () => request('/api/admin/sync'),
+  adminSyncRetry: () => request('/api/admin/sync/retry', { method: 'POST' }),
 
   adminUsers: () => request('/api/admin/users'),
   adminCreateUser: (payload) =>

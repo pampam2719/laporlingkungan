@@ -41,6 +41,30 @@ export const metrics = {
     sync.lastError = String(message || '').slice(0, 200);
   },
 
+  // Simpan ringkasan hari ini ke tabel metrics_daily. UPSERT membuat pemanggilan
+  // berkala tidak menumpuk baris; tabel ini yang membuat angka tetap ada setelah
+  // proses API restart.
+  persistDaily(db, { role = 'warga', reports = 0 } = {}) {
+    const day = new Date().toISOString().slice(0, 10);
+    const sorted = [...durations].sort((a, b) => a - b);
+    const errors = Object.entries(counters.byStatus).reduce(
+      (total, [status, count]) => (Number(status) >= 500 ? total + count : total),
+      0
+    );
+    db.prepare(
+      `INSERT INTO metrics_daily (day, role, requests, errors, p95_ms, reports, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(day) DO UPDATE SET
+         role = excluded.role,
+         requests = excluded.requests,
+         errors = excluded.errors,
+         p95_ms = excluded.p95_ms,
+         reports = excluded.reports,
+         updated_at = excluded.updated_at`
+    ).run(day, role, counters.total, errors, percentile(sorted, 0.95), reports, new Date().toISOString());
+    return day;
+  },
+
   snapshot({ service = {}, sync: syncExtra = {}, sseClients = 0, reports = 0 } = {}) {
     const sorted = [...durations].sort((a, b) => a - b);
     const serverErrors = Object.entries(counters.byStatus).reduce(

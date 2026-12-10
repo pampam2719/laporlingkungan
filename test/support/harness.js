@@ -168,7 +168,26 @@ export async function login(base, role) {
   return { cookie, user: body.user };
 }
 
-export function createReport(base, overrides = {}) {
+// Daftarkan akun warga kota dan kembalikan cookie sesinya, karena laporan
+// privat hanya bisa dikirim oleh warga yang sudah masuk.
+export async function registerResident(base, overrides = {}) {
+  const res = await fetch(`${base}/api/resident/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Warga Terdaftar Uji',
+      nik: '3171232304450001',
+      phone: '081200001111',
+      password: 'rahasia123',
+      ...overrides,
+    }),
+  });
+  const cookie = res.headers.getSetCookie?.()[0]?.split(';')[0];
+  const body = await json(res);
+  return { res, body, cookie, headers: cookie ? { cookie } : {} };
+}
+
+export function createReport(base, overrides = {}, options = {}) {
   const form = new FormData();
   const fields = {
     title: 'Lampu taman padam sejak dua malam',
@@ -183,5 +202,5 @@ export function createReport(base, overrides = {}) {
   };
   for (const [key, value] of Object.entries(fields)) form.append(key, value);
   form.append('photo', pngBlob(), 'bukti.png');
-  return fetch(`${base}/api/reports`, { method: 'POST', body: form });
+  return fetch(`${base}/api/reports`, { method: 'POST', body: form, headers: options.headers });
 }

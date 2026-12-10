@@ -5,7 +5,51 @@ export const CATEGORIES = [
   'Gedung & Fasilitas Umum',
 ];
 
-export const URGENCIES = ['Rendah', 'Sedang', 'Darurat'];
+// Opsi urgensi untuk form warga: label, dampak, dan kapan sebaiknya dipilih.
+// `URGENCIES` tetap berupa daftar nilai untuk filter/select yang hanya butuh string.
+export const URGENCY_OPTIONS = [
+  {
+    value: 'Rendah',
+    label: 'Rendah',
+    headline: 'Tidak mendesak',
+    description: 'Kerusakan kecil dan aktivitas warga masih normal. Ditangani sesuai antrean.',
+    tone: 'low',
+  },
+  {
+    value: 'Sedang',
+    label: 'Sedang',
+    headline: 'Mengganggu aktivitas',
+    description: 'Mengganggu aktivitas harian atau berpotensi memburuk bila dibiarkan.',
+    tone: 'medium',
+  },
+  {
+    value: 'Darurat',
+    label: 'Darurat',
+    headline: 'Membahayakan',
+    description: 'Mengancam keselamatan atau memutus akses warga. Ditangani lebih dulu.',
+    tone: 'high',
+  },
+];
+
+export const URGENCIES = URGENCY_OPTIONS.map(option => option.value);
+
+// Nomor WhatsApp warga disimpan sebagai digit saja, sesuai nomor asli mereka
+// (mis. 081234567890 atau 6281234567890), tanpa huruf, spasi, atau tanda baca.
+export const PHONE_DIGITS_MIN = 8;
+export const PHONE_DIGITS_MAX = 16;
+
+export function sanitizePhoneDigits(value) {
+  return String(value ?? '').replace(/[^0-9]/g, '').slice(0, PHONE_DIGITS_MAX);
+}
+
+export function phoneDigitsError(value) {
+  const digits = sanitizePhoneDigits(value);
+  if (!digits) return 'Nomor HP/WhatsApp wajib diisi.';
+  if (digits.length < PHONE_DIGITS_MIN) {
+    return `Nomor HP/WhatsApp minimal ${PHONE_DIGITS_MIN} digit. Contoh: 081234567890.`;
+  }
+  return '';
+}
 
 export const STATUS_META = {
   menunggu: { label: 'Menunggu Verifikasi', short: 'Menunggu', tone: 'waiting' },
@@ -63,11 +107,11 @@ export function statusMeta(status) {
 
 export function urgencyMeta(urgency) {
   const map = {
-    Rendah: { label: 'Rendah', tone: 'low' },
-    Sedang: { label: 'Sedang', tone: 'medium' },
-    Darurat: { label: 'Darurat', tone: 'high' },
+    Rendah: { label: 'Rendah', headline: 'Tidak mendesak', tone: 'low' },
+    Sedang: { label: 'Sedang', headline: 'Mengganggu aktivitas', tone: 'medium' },
+    Darurat: { label: 'Darurat', headline: 'Membahayakan', tone: 'high' },
   };
-  return map[urgency] || { label: urgency || '—', tone: 'low' };
+  return map[urgency] || { label: urgency || '—', headline: '', tone: 'low' };
 }
 
 export function categoryIconKey(category) {

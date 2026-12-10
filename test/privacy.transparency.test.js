@@ -2,7 +2,7 @@
 // konsisten, dan penilaian warga hanya berlaku untuk laporan yang sudah selesai.
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
-import { createReport, json, startPair } from './support/harness.js';
+import { createReport, json, registerResident, startPair } from './support/harness.js';
 
 let pair;
 
@@ -100,12 +100,32 @@ test('penilaian warga hanya untuk laporan selesai dan tampil di halaman bukti', 
   assert.match((await json(tooEarly)).error, /selesai/);
 });
 
-test('laporan terkunci tidak tampil di feed dan terbuka dengan PIN', async () => {
-  const created = await createReport(pair.warga, {
+test('laporan terkunci hanya untuk warga terdaftar, tidak tampil di feed, dan terbuka dengan PIN', async () => {
+  // Tanpa akun warga kota, laporan privat harus ditolak.
+  const anonymousAttempt = await createReport(pair.warga, {
     title: 'Pungli di pos keamanan kota',
     is_private: 'true',
     accessPin: '1234',
   });
+  assert.equal(anonymousAttempt.status, 403);
+  assert.match((await json(anonymousAttempt)).error, /warga kota/i);
+
+  const resident = await registerResident(pair.warga, {
+    name: 'Siti Rahmawati',
+    nik: '3171234504450002',
+    phone: '081200002222',
+  });
+  assert.equal(resident.res.status, 201);
+
+  const created = await createReport(
+    pair.warga,
+    {
+      title: 'Pungli di pos keamanan kota',
+      is_private: 'true',
+      accessPin: '1234',
+    },
+    { headers: resident.headers }
+  );
   assert.equal(created.status, 201);
   const body = await json(created);
 

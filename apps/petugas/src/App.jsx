@@ -1,10 +1,22 @@
+import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAuth } from '@shared/lib/auth.jsx';
 import StaffLayout from './components/StaffLayout.jsx';
-import Login from './pages/Login.jsx';
-import AdminDashboard from './pages/AdminDashboard.jsx';
-import StaffAccounts from './pages/StaffAccounts.jsx';
-import TechDashboard from './pages/TechDashboard.jsx';
+import ErrorBoundary from '@shared/components/ErrorBoundary.jsx';
+import NotFound from '@shared/components/NotFound.jsx';
+const Login = lazy(() => import('./pages/Login.jsx'));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard.jsx'));
+const StaffAccounts = lazy(() => import('./pages/StaffAccounts.jsx'));
+const TechDashboard = lazy(() => import('./pages/TechDashboard.jsx'));
+
+function PageFallback() {
+  return (
+    <div className="page-loader" role="status" aria-live="polite">
+      <span className="spinner" />
+      <p>Memuat halaman…</p>
+    </div>
+  );
+}
 
 function FullScreenLoader() {
   return (
@@ -28,7 +40,9 @@ function ProtectedRoute({ role, children }) {
 
 export default function App() {
   return (
-    <Routes>
+    <ErrorBoundary>
+      <Suspense fallback={<PageFallback />}>
+      <Routes>
       <Route path="/login" element={<Login />} />
       <Route element={<StaffLayout />}>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
@@ -57,7 +71,9 @@ export default function App() {
           }
         />
       </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+      <Route path="*" element={<NotFound />} />
+      </Routes>
+    </Suspense>
+    </ErrorBoundary>
   );
 }

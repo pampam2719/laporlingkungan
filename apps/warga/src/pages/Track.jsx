@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '@shared/api.js';
 import { useLiveUpdates } from '@shared/hooks/useLiveUpdates.js';
-import { formatDateTime, statusMeta, timeAgo, urgencyMeta } from '@shared/lib/format.js';
+import { CATEGORIES, URGENCIES, formatDateTime, statusMeta, timeAgo, urgencyMeta } from '@shared/lib/format.js';
 import {
   Alert,
   CopyButton,
   EmptyState,
+  Field,
   LoadingCard,
   LivePill,
   PhotoCompare,
@@ -26,6 +27,15 @@ import {
   User,
   Wrench,
 } from '@shared/components/icons.jsx';
+
+// Perkiraan dari median perbaikan kategori (dihitung server), ditampilkan apa
+// adanya sebagai ekspektasi waktu, bukan janji.
+function formatEstimasi(jam) {
+  const value = Number(jam) || 0;
+  if (value < 1) return `${Math.max(1, Math.round(value * 60))} menit`;
+  if (value < 48) return `${Math.round(value)} jam`;
+  return `${Math.round(value / 24)} hari`;
+}
 
 export function Timeline({ items }) {
   return (
@@ -93,6 +103,7 @@ export default function Track() {
 
   useEffect(() => {
     if (ticketParam) fetchTicket(ticketParam);
+    else if (params.has('ticket') && ticketParam !== '') setSearched(true);
   }, [ticketParam, fetchTicket]);
 
   const connected = useLiveUpdates(
@@ -146,7 +157,19 @@ export default function Track() {
         <div>
           <span className="eyebrow eyebrow-light">Portal warga</span>
           <h1>Lacak Laporan Anda</h1>
-          <p>Masukkan kode tiket untuk melihat timeline penanganan, teknisi yang bertugas, dan bukti perbaikan.</p>
+          <p>
+            Lacak laporan yang sudah Anda kirim dengan kode tiket, atau cari dari kategori dan lokasi
+            laporan publik di peta laporan. Kode tiket adalah salah satu opsi untuk melihat timeline
+            penanganan, teknisi yang bertugas, dan bukti perbaikan.
+          </p>
+          <div className="track-alternates">
+            <Link to="/lapor" className="btn btn-navy btn-sm">
+              <Phone size={15} /> Buat laporan baru dari HP
+            </Link>
+            <Link to="/peta" className="btn btn-ghost btn-sm">
+              <MapPin size={15} /> Cari laporan publik
+            </Link>
+          </div>
         </div>
         <LivePill connected={connected} />
       </div>
@@ -169,11 +192,10 @@ export default function Track() {
       </form>
 
       <p className="track-hint">
-        Belum punya kode tiket?{' '}
-        <Link to="/lapor">
-          Buat laporan baru <ArrowRight size={13} />
-        </Link>{' '}
-        — kode tiket muncul otomatis setelah laporan dikirim.
+        Tidak ada kode tiket?
+        <Link to="/lapor"> Buat laporan baru <ArrowRight size={13} /></Link>
+        atau cari laporan publik di <Link to="/peta">peta laporan</Link>.
+        Kode tiket tetap bisa dipakai untuk lacak laporan yang sudah dikirim.
       </p>
 
       {error && (
@@ -224,6 +246,11 @@ export default function Track() {
                     Urgensi {urgencyMeta(report.urgency).label}
                   </span>
                   <span className="tag">Dibuat {timeAgo(report.created_at)}</span>
+                  {data?.estimasi && report.status !== 'selesai' && (
+                    <span className="tag">
+                      Biasanya selesai ±{formatEstimasi(data.estimasi.medianPerbaikanJam)}
+                    </span>
+                  )}
                 </div>
 
                 {report.merged_into && (

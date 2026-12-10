@@ -1,0 +1,75 @@
+{
+  // Semua task memanggil skrip proyek apa adanya (npm run ...), tidak ada
+  // perintah API alternatif — jadi tidak ada dua cara menyalakan API yang
+  // bisa berebut database (database is locked).
+  //
+  // Ctrl+Shift+B  -> "Jalankan Semua (API + Web)" (default build task)
+  // F5            -> lihat .vscode/launch.json (otomatis menjalankan task ini)
+  //
+  // PENTING: hentikan task di sini dulu (Terminal > Terminate Task) sebelum
+  // menjalankan `npm run dev:api` sendiri di terminal, dan sebaliknya.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      // Menyalakan API warga (8788) + petugas (8787) sekaligus,
+      // sama persis dengan `npm run dev:api`.
+      "label": "API (npm run dev:api)",
+      "type": "shell",
+      "command": "npm run dev:api",
+      "isBackground": true,
+      "presentation": { "panel": "dedicated", "reveal": "silent", "clear": true },
+      "problemMatcher": {
+        "owner": "node",
+        "pattern": [{ "regexp": "^(.*)$", "message": "$1" }],
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "start-all\\.js api --watch",
+          "endsPattern": "api\\.start"
+        }
+      }
+    },
+    {
+      "label": "Web Warga (npm run dev:warga)",
+      "type": "shell",
+      "command": "npm run dev:warga",
+      "isBackground": true,
+      "presentation": { "panel": "dedicated", "reveal": "silent", "clear": true },
+      "problemMatcher": {
+        "owner": "vite",
+        "pattern": [{ "regexp": "^(.*)$", "message": "$1" }],
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "vite --config apps/warga/vite\\.config\\.js",
+          "endsPattern": "ready in"
+        }
+      }
+    },
+    {
+      "label": "Web Petugas (npm run dev:petugas)",
+      "type": "shell",
+      "command": "npm run dev:petugas",
+      "isBackground": true,
+      "presentation": { "panel": "dedicated", "reveal": "silent", "clear": true },
+      "problemMatcher": {
+        "owner": "vite",
+        "pattern": [{ "regexp": "^(.*)$", "message": "$1" }],
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "vite --config apps/petugas/vite\\.config\\.js",
+          "endsPattern": "ready in"
+        }
+      }
+    },
+    {
+      "label": "Jalankan Semua (API + Web)",
+      "dependsOrder": "parallel",
+      "dependsOn": [
+        "API (npm run dev:api)",
+        "Web Warga (npm run dev:warga)",
+        "Web Petugas (npm run dev:petugas)"
+      ],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    }
+  ]
+}

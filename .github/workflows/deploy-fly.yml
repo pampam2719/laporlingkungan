@@ -1,0 +1,27 @@
+name: Deploy ke Fly.io
+
+# Deploy dua app terpisah dari runner GitHub, bukan dari komputer lokal.
+# Jalankan manual dari tab Actions, atau push ke branch deploy/fly.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - deploy/fly
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pasang flyctl
+        run: |
+          curl -L https://fly.io/install.sh | sh
+          echo "$HOME/.fly/bin" >> "$GITHUB_PATH"
+
+      - name: Deploy app warga dan petugas
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          FLYCTL: flyctl
+        run: bash deploy/fly.sh
