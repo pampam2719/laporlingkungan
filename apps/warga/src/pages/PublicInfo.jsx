@@ -72,8 +72,9 @@ export default function PublicInfo({ topic }) {
               </p>
               <h2>4. Darurat</h2>
               <p>
-                Untuk kejadian yang mengancam keselamatan, hubungi 112 terlebih dahulu. Laporan
-                darurat tetap diproses dengan tenggat 4 jam.
+                Untuk kejadian yang mengancam keselamatan, hubungi layanan darurat 112 (atau
+                Ambulans 118, Polisi 110, Damkar 113) terlebih dahulu. Laporan darurat tetap
+                diproses dengan tenggat 4 jam.
               </p>
             </>
           )}

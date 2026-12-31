@@ -3,7 +3,7 @@ import { api } from '@shared/api.js';
 import { useAuth } from '@shared/lib/auth.jsx';
 import { PUBLIC_APP_URL, PUBLIC_HOME_URL } from '@shared/lib/urls.js';
 import { useLiveUpdates } from '@shared/hooks/useLiveUpdates.js';
-import { formatDateTime, timeAgo } from '@shared/lib/format.js';
+import { formatDateTime, parsePhotos, timeAgo } from '@shared/lib/format.js';
 import {
   Alert,
   EmptyState,
@@ -224,6 +224,103 @@ function CompleteModal({ report, onClose, onDone }) {
   );
 }
 
+function CommentsModal({ report, onClose }) {
+  const [comments, setComments] = useState([]);
+  const [body, setBody] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const loadComments = useCallback(async () => {
+    try {
+      const res = await api.techComments(report.id);
+      setComments(res.comments || []);
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [report.id]);
+
+  useEffect(() => {
+    loadComments();
+  }, [loadComments]);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (body.trim().length < 2) {
+      setError('Komentar minimal 2 karakter.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await api.techPostComment(report.id, body.trim());
+      setBody('');
+      await loadComments();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Komentar & catatan lapangan"
+      subtitle={`${report.ticket_code} • ${report.title}`}
+      footer={
+        <div className="modal-actions">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Tutup
+          </button>
+        </div>
+      }
+    >
+      {error && <Alert tone="error">{error}</Alert>}
+      {loading ? (
+        <LoadingCard text="Memuat komentar…" />
+      ) : comments.length === 0 ? (
+        <p className="meta-muted">Belum ada komentar pada tugas ini.</p>
+      ) : (
+        <ul className="dup-list" style={{ marginBottom: 12 }}>
+          {comments.map((item) => (
+            <li key={item.comment_id}>
+              <div className="dup-main">
+                <strong>
+                  {item.author_name}{' '}
+                  <span className="meta-muted">
+                    ({item.author_type}) · {formatDateTime(item.created_at)}
+                  </span>
+                </strong>
+                <p style={{ margin: '4px 0 0' }}>{item.body}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form onSubmit={submit}>
+        <Field label="Kirim tanggapan" htmlFor="tech-comment-body">
+          <textarea
+            id="tech-comment-body"
+            rows={3}
+            maxLength={500}
+            value={body}
+            onChange={(event) => setBody(event.target.value)}
+            placeholder="Contoh: Tim menuju lokasi pukul 10.00 WIB."
+          />
+        </Field>
+        <button type="submit" className="btn btn-navy btn-sm" disabled={busy}>
+          {busy ? <Spinner size={14} /> : <ArrowRight size={14} />} Kirim Tanggapan
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
 export default function TechDashboard() {
   const { user, logout } = useAuth();
   const [data, setData] = useState(null);
@@ -234,6 +331,7 @@ export default function TechDashboard() {
   const [search, setSearch] = useState('');
   const [busyId, setBusyId] = useState(null);
   const [completing, setCompleting] = useState(null);
+  const [commenting, setCommenting] = useState(null);
   const [lastSync, setLastSync] = useState(null);
 
   const load = useCallback(async (showSpinner = false) => {
@@ -413,11 +511,13 @@ export default function TechDashboard() {
             />
           ) : (
             <div className="admin-list">
-              {visible.map((report) => (
+              {visible.map((report) => {
+                const thumb = parsePhotos(report.photo_before)[0];
+                return (
                 <article key={report.id} className="admin-row tech-row">
                   <div className="admin-thumb">
-                    {report.photo_before ? (
-                      <img src={report.photo_before} alt="" loading="lazy" />
+                    {thumb ? (
+                      <img src={thumb} alt="" loading="lazy" />
                     ) : (
                       <span className="thumb-empty">
                         <Wrench size={18} />
@@ -486,6 +586,13 @@ export default function TechDashboard() {
                         Lihat <ArrowRight size={14} />
                       </a>
                     )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setCommenting(report)}
+                    >
+                      Komentar
+                    </button>
                     <a
                       href={`${PUBLIC_APP_URL}/lacak?ticket=${encodeURIComponent(report.ticket_code)}`}
                       className="icon-btn"
@@ -497,7 +604,8 @@ export default function TechDashboard() {
                     </a>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -566,6 +674,13 @@ export default function TechDashboard() {
           report={completing}
           onClose={() => setCompleting(null)}
           onDone={() => afterComplete(completing)}
+        />
+      )}
+
+      {commenting && (
+        <CommentsModal
+          report={commenting}
+          onClose={() => setCommenting(null)}
         />
       )}
     </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '@shared/api.js';
 import { useLiveUpdates } from '@shared/hooks/useLiveUpdates.js';
@@ -37,24 +37,40 @@ export default function ReportProof() {
   const [ratingMessage, setRatingMessage] = useState('');
   const [ratingError, setRatingError] = useState('');
   const [pin, setPin] = useState('');
+  const pinRef = useRef('');
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockError, setUnlockError] = useState('');
+  const [editingRating, setEditingRating] = useState(false);
   const [comments, setComments] = useState([]);
   const [commentBody, setCommentBody] = useState('');
   const [commentName, setCommentName] = useState('');
   const [commentBusy, setCommentBusy] = useState(false);
   const [commentError, setCommentError] = useState('');
 
+  useEffect(() => {
+    pinRef.current = pin;
+  }, [pin]);
+
   const load = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const response = await api.track(code);
+        const activePin = pinRef.current;
+        let response = await api.track(code);
+        // Bila laporan terkunci dan PIN sudah dimasukkan, buka ulang agar live update
+        // tidak mengunci kembali tampilan warga.
+        if (response.locked && activePin) {
+          try {
+            response = await api.unlockReport(code, activePin);
+          } catch {
+            // Biarkan tetap terkunci jika PIN tidak lagi cocok.
+          }
+        }
         setData(response);
         setError('');
         if (!response.locked) {
           api
-            .reportComments(code, response.report?.is_private ? pin : undefined)
+            .reportComments(code, response.report?.is_private ? activePin : undefined)
             .then((payload) => setComments(payload.comments || []))
             .catch(() => setComments([]));
         }
@@ -146,8 +162,13 @@ export default function ReportProof() {
     setRatingError('');
     setRatingMessage('');
     try {
-      const response = await api.rateReport(code, { score, comment: comment.trim() || undefined });
+      const response = await api.rateReport(code, {
+        score,
+        comment: comment.trim() || undefined,
+        pin: data?.report?.is_private ? pin : undefined,
+      });
       setData((previous) => (previous ? { ...previous, rating: response.rating } : previous));
+      setEditingRating(false);
       setRatingMessage('Terima kasih, penilaian Anda tersimpan.');
     } catch (err) {
       setRatingError(err.message);
@@ -358,7 +379,7 @@ export default function ReportProof() {
                     />
                   </label>
                   {commentError && <Alert tone="error">{commentError}</Alert>}
-                  <button type="submit" className="btn btn-outline" disabled={commentBusy}>
+                  <button type="submit" className="btn btn-ghost" disabled={commentBusy}>
                     {commentBusy ? 'Mengirim...' : 'Kirim Komentar'}
                   </button>
                 </form>
@@ -373,7 +394,7 @@ export default function ReportProof() {
                   <p className="proof-note">
                     Penilaian bisa diberikan setelah teknisi menyelesaikan perbaikan dan bukti foto diunggah.
                   </p>
-                ) : data.rating ? (
+                ) : data.rating && !editingRating ? (
                   <div className="rating-block">
                     <Star size={24} />
                     <div>
@@ -382,6 +403,14 @@ export default function ReportProof() {
                         Dinilai {formatDateTime(data.rating.created_at)}
                         {data.rating.comment ? ` — ${data.rating.comment}` : ''}
                       </p>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ marginTop: 8 }}
+                        onClick={() => setEditingRating(true)}
+                      >
+                        Ubah penilaian
+                      </button>
                     </div>
                   </div>
                 ) : (

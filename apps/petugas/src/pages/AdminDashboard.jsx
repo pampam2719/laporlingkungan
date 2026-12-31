@@ -3,7 +3,7 @@ import { api } from '@shared/api.js';
 import { useAuth } from '@shared/lib/auth.jsx';
 import { PUBLIC_HOME_URL } from '@shared/lib/urls.js';
 import { useLiveUpdates } from '@shared/hooks/useLiveUpdates.js';
-import { CATEGORIES, URGENCIES, formatDateTime, timeAgo, urgencyMeta } from '@shared/lib/format.js';
+import { CATEGORIES, URGENCIES, formatDateTime, parsePhotos, timeAgo, urgencyMeta } from '@shared/lib/format.js';
 import {
   Alert,
   EmptyState,
@@ -59,6 +59,8 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
   const [deleteMode, setDeleteMode] = useState(false);
   const [duplicates, setDuplicates] = useState([]);
   const [mergeTarget, setMergeTarget] = useState(null);
+  const [commentBody, setCommentBody] = useState('');
+  const [commentBusy, setCommentBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -81,6 +83,28 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  async function submitComment(event) {
+    event.preventDefault();
+    if (commentBody.trim().length < 2) {
+      setError('Tanggapan minimal 2 karakter.');
+      return;
+    }
+    setCommentBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await api.adminPostComment(reportId, commentBody.trim());
+      setCommentBody('');
+      await load();
+      onChanged();
+      setNotice('Tanggapan berhasil dikirim ke portal warga.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCommentBusy(false);
+    }
+  }
 
   async function run(key, action, successMessage) {
     setBusy(key);
@@ -120,6 +144,8 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
 
   const report = data?.report;
   const timeline = data?.timeline || [];
+  const comments = data?.comments || [];
+  const rating = data?.rating || null;
 
   return (
     <Modal
@@ -212,6 +238,59 @@ function AdminDetail({ reportId, technicians, onClose, onChanged }) {
                 </div>
               </div>
             )}
+
+            {rating && (
+              <div className="done-box">
+                <CheckCircle size={18} />
+                <div>
+                  <strong>Penilaian kepuasan warga: {rating.score}/5</strong>
+                  <p>{rating.comment || 'Tanpa catatan tambahan.'}</p>
+                  <small>Dinilai {formatDateTime(rating.created_at)}</small>
+                </div>
+              </div>
+            )}
+
+            <div className="dup-panel">
+              <div className="dup-panel-head">
+                <h4>
+                  <User size={15} /> Komentar &amp; tanggapan ({comments.length})
+                </h4>
+              </div>
+              {comments.length === 0 ? (
+                <p className="meta-muted">Belum ada percakapan dengan warga pada tiket ini.</p>
+              ) : (
+                <ul className="dup-list">
+                  {comments.map((item) => (
+                    <li key={item.comment_id}>
+                      <div className="dup-main">
+                        <strong>
+                          {item.author_name}{' '}
+                          <span className="meta-muted">
+                            ({item.author_type}) · {formatDateTime(item.created_at)}
+                          </span>
+                        </strong>
+                        <p style={{ margin: '4px 0 0' }}>{item.body}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <form onSubmit={submitComment} style={{ marginTop: 10 }}>
+                <Field label="Kirim tanggapan petugas" htmlFor="admin-comment-body">
+                  <textarea
+                    id="admin-comment-body"
+                    rows={2}
+                    maxLength={500}
+                    value={commentBody}
+                    onChange={(event) => setCommentBody(event.target.value)}
+                    placeholder="Tulis informasi perkembangan atau pertanyaan untuk pelapor…"
+                  />
+                </Field>
+                <button type="submit" className="btn btn-navy btn-sm" disabled={commentBusy}>
+                  {commentBusy ? <Spinner size={14} /> : <ArrowRight size={14} />} Kirim Tanggapan
+                </button>
+              </form>
+            </div>
 
             <div className="dup-panel">
               <div className="dup-panel-head">
@@ -736,11 +815,13 @@ export default function AdminDashboard() {
             />
           ) : (
             <div className="admin-list">
-              {data.reports.map((report) => (
+              {data.reports.map((report) => {
+                const thumb = parsePhotos(report.photo_before)[0];
+                return (
                 <article key={report.id} className="admin-row">
                   <div className="admin-thumb">
-                    {report.photo_before ? (
-                      <img src={report.photo_before} alt="" loading="lazy" />
+                    {thumb ? (
+                      <img src={thumb} alt="" loading="lazy" />
                     ) : (
                       <span className="thumb-empty">
                         <Ticket size={18} />
@@ -776,7 +857,8 @@ export default function AdminDashboard() {
                     Kelola <ArrowRight size={15} />
                   </button>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -787,21 +869,23 @@ export default function AdminDashboard() {
               <h3>Sebaran laporan per kategori</h3>
             </div>
             <div className="category-bars">
-              {(data?.byCategory || []).map((row) => {
+              {CATEGORIES.map((category) => {
+                const found = (data?.byCategory || []).find((item) => item.category === category);
+                const count = found?.total || 0;
                 const total = data?.stats?.total || 1;
+                const pct = count === 0 ? 0 : Math.max(4, Math.round((count / total) * 100));
                 return (
-                  <div key={row.category} className="category-bar">
+                  <div key={category} className="category-bar">
                     <div className="category-bar-head">
-                      <span>{row.category}</span>
-                      <strong>{row.total}</strong>
+                      <span>{category}</span>
+                      <strong>{count}</strong>
                     </div>
                     <div className="bar-track">
-                      <span style={{ width: `${Math.max(4, Math.round((row.total / total) * 100))}%` }} />
+                      <span style={{ width: `${pct}%` }} />
                     </div>
                   </div>
                 );
               })}
-              {(!data?.byCategory || data.byCategory.length === 0) && <p className="meta-muted">Belum ada data kategori.</p>}
             </div>
           </div>
           <div className="panel panel-soft">

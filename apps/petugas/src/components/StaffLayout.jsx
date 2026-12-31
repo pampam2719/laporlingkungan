@@ -1,11 +1,109 @@
+import { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { api } from '@shared/api.js';
 import { useAuth } from '@shared/lib/auth.jsx';
-import { ArrowRight, LogOut, ShieldCheck } from '@shared/components/icons.jsx';
+import { Alert, Field, Modal, Spinner } from '@shared/components/ui.jsx';
+import { ArrowRight, Key, Lock, LogOut, ShieldCheck } from '@shared/components/icons.jsx';
 import { PUBLIC_HOME_URL } from '@shared/lib/urls.js';
+
+function ChangePasswordModal({ onClose }) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [repeat, setRepeat] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    setError('');
+    setNotice('');
+    if (newPassword.length < 10) {
+      setError('Password baru minimal 10 karakter.');
+      return;
+    }
+    if (newPassword !== repeat) {
+      setError('Konfirmasi password baru belum sama.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setRepeat('');
+      const revoked = result.revokedSessions
+        ? ` ${result.revokedSessions} sesi perangkat lain ikut dicabut.`
+        : '';
+      setNotice(`Password berhasil diganti.${revoked}`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Ganti password akun"
+      subtitle="Gunakan minimal 10 karakter dan jangan bagikan ke orang lain."
+      footer={
+        <div className="modal-actions">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
+            Tutup
+          </button>
+          <button type="submit" form="self-password-form" className="btn btn-navy" disabled={busy}>
+            {busy ? <Spinner size={15} /> : <Key size={15} />} Simpan Password
+          </button>
+        </div>
+      }
+    >
+      <form id="self-password-form" className="account-form" onSubmit={submit}>
+        {error && <Alert tone="error">{error}</Alert>}
+        {notice && <Alert tone="success">{notice}</Alert>}
+        <Field label="Password lama" required htmlFor="self-current-pw">
+          <input
+            id="self-current-pw"
+            type="password"
+            value={currentPassword}
+            onChange={(event) => setCurrentPassword(event.target.value)}
+            autoComplete="current-password"
+            required
+          />
+        </Field>
+        <Field label="Password baru" required hint="Minimal 10 karakter" htmlFor="self-new-pw">
+          <input
+            id="self-new-pw"
+            type="password"
+            value={newPassword}
+            onChange={(event) => setNewPassword(event.target.value)}
+            autoComplete="new-password"
+            minLength={10}
+            required
+          />
+        </Field>
+        <Field label="Ulangi password baru" required htmlFor="self-repeat-pw">
+          <input
+            id="self-repeat-pw"
+            type="password"
+            value={repeat}
+            onChange={(event) => setRepeat(event.target.value)}
+            autoComplete="new-password"
+            minLength={10}
+            required
+          />
+        </Field>
+      </form>
+    </Modal>
+  );
+}
 
 export default function StaffLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [changingPassword, setChangingPassword] = useState(false);
   const dashboardPath = user?.role === 'admin' ? '/dashboard' : '/dashboard/teknisi';
 
   async function handleLogout() {
@@ -16,7 +114,7 @@ export default function StaffLayout() {
   return (
     <div className="app-shell staff-shell">
       <div className="staff-ribbon">
-        <strong>Portal Petugas</strong> · akses terbatas · tersinkron real-time
+        <strong>Portal Petugas</strong> · akses terbatas · gerbang terenkripsi · sesi 30 mnt idle
       </div>
       <header className="site-header staff-header">
         <div className="container header-inner">
@@ -65,6 +163,21 @@ export default function StaffLayout() {
                     <small>{user.role === 'admin' ? 'Pengurus Kota' : 'Teknisi Lapangan'}</small>
                   </span>
                 </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setChangingPassword(true)}
+                  title="Ganti password akun"
+                >
+                  <Key size={15} />
+                  <span className="hide-sm">Password</span>
+                </button>
+                <form method="post" action="/__gate/logout" style={{ display: 'inline' }}>
+                  <button type="submit" className="btn btn-ghost btn-sm" title="Kunci kembali gerbang portal petugas">
+                    <Lock size={15} />
+                    <span className="hide-sm">Kunci</span>
+                  </button>
+                </form>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={handleLogout}>
                   <LogOut size={16} />
                   <span className="hide-sm">Keluar</span>
@@ -87,6 +200,8 @@ export default function StaffLayout() {
           </a>
         </div>
       </footer>
+
+      {changingPassword && <ChangePasswordModal onClose={() => setChangingPassword(false)} />}
     </div>
   );
 }

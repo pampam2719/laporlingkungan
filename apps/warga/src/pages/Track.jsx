@@ -66,6 +66,9 @@ export default function Track() {
   const [supportCount, setSupportCount] = useState(null);
   const [supportBusy, setSupportBusy] = useState(false);
   const [supportError, setSupportError] = useState('');
+  const [pin, setPin] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockError, setUnlockError] = useState('');
 
   const fetchTicket = useCallback(async (code, silent = false) => {
     if (!code) return;
@@ -75,7 +78,12 @@ export default function Track() {
     }
     try {
       const response = await api.track(code);
-      setData(response);
+      setData((prev) => {
+        if (silent && response.locked && prev && !prev.locked && prev.report?.ticket_code === response.report?.ticket_code) {
+          return prev;
+        }
+        return response;
+      });
       setSupportCount(response.report.support_count ?? 0);
       setError('');
     } catch (err) {
@@ -88,6 +96,22 @@ export default function Track() {
       setSearched(true);
     }
   }, []);
+
+  async function unlockTicket(event) {
+    event.preventDefault();
+    if (!data?.report?.ticket_code) return;
+    setUnlockBusy(true);
+    setUnlockError('');
+    try {
+      const response = await api.unlockReport(data.report.ticket_code, pin);
+      setData(response);
+      setSupportCount(response.report.support_count ?? 0);
+    } catch (err) {
+      setUnlockError(err.message);
+    } finally {
+      setUnlockBusy(false);
+    }
+  }
 
   const ticketParam = params.get('ticket') || '';
 
@@ -205,7 +229,37 @@ export default function Track() {
         </div>
       )}
 
-      {report && (
+      {report && data?.locked && (
+        <div className="panel" style={{ maxWidth: 460, margin: '24px auto' }}>
+          <div className="panel-head">
+            <h3>Laporan Terkunci</h3>
+            <span className="ticket-code">{report.ticket_code}</span>
+          </div>
+          <p className="track-description">
+            Status saat ini: <StatusBadge status={report.status} short />. Isi lengkap, lokasi, dan foto hanya bisa
+            dibuka oleh petugas atau pemegang PIN akses.
+          </p>
+          <form onSubmit={unlockTicket} style={{ marginTop: 12 }}>
+            <label className="field">
+              <span className="field-label">PIN Akses (4–6 digit)</span>
+              <input
+                type="password"
+                inputMode="numeric"
+                value={pin}
+                onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="Masukkan PIN"
+                required
+              />
+            </label>
+            {unlockError && <Alert tone="error">{unlockError}</Alert>}
+            <button type="submit" className="btn btn-navy btn-block" disabled={unlockBusy} style={{ marginTop: 10 }}>
+              {unlockBusy ? <Spinner size={15} /> : null} {unlockBusy ? 'Membuka…' : 'Buka Laporan'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {report && !data?.locked && (
         <div className="track-result">
           <div className="track-grid">
             <div className="track-main">

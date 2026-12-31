@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { api } from '@shared/api.js';
 import { saveMyTicket } from '../pages/MyReports.jsx';
+import { timeAgo } from '@shared/lib/format.js';
 import {
   AlertTriangle,
   ArrowRight,
@@ -53,11 +54,49 @@ export default function QuickReportForm() {
   const [isPrivate, setIsPrivate] = useState(false);
   const [accessPin, setAccessPin] = useState('');
   const [files, setFiles] = useState([]);
+  const [previews, setPreviews] = useState([]);
+  const [candidates, setCandidates] = useState([]);
   const [dragOver, setDragOver] = useState(false);
   const [errors, setErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(null);
   const [gpsState, setGpsState] = useState('');
+
+  // Buat & bersihkan object URL agar tidak bocor memori saat user mengetik.
+  useEffect(() => {
+    const urls = files.map((file) => URL.createObjectURL(file));
+    setPreviews(urls);
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [files]);
+
+  // Deteksi laporan serupa saat warga mengetik judul/lokasi (kecuali rahasia).
+  useEffect(() => {
+    const trimmed = title.trim();
+    if (isPrivate || trimmed.length < 5) {
+      setCandidates([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await api.similarReports({
+          title: trimmed,
+          category,
+          locationName,
+          locationDetail,
+        });
+        if (!cancelled) setCandidates(data.candidates || []);
+      } catch {
+        if (!cancelled) setCandidates([]);
+      }
+    }, 450);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [title, category, locationName, locationDetail, isPrivate]);
 
   function addFiles(next) {
     const accepted = [];
@@ -129,17 +168,18 @@ export default function QuickReportForm() {
       form.append('reporterName', reporterName.trim() || 'Warga Anonim');
       form.append('reporterPhone', reporterPhone.trim());
       form.append('kind', kind);
-      form.append('incidentAt', new Date(incidentAt).toISOString());
+      if (incidentAt) {
+        const parsedDate = new Date(incidentAt);
+        if (!Number.isNaN(parsedDate.getTime())) {
+          form.append('incidentAt', parsedDate.toISOString());
+        }
+      }
       form.append('anonymous', anonymous ? '1' : '0');
       form.append('is_private', isPrivate ? '1' : '0');
       if (isPrivate) form.append('accessPin', accessPin);
       files.forEach((file) => form.append('photo', file));
-      const response = await api.createReport(form);
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.error || 'Gagal mengirim laporan.');
-      }
-      const body = await response.json();
+      // api.createReport sudah mem-parse JSON dan melempar Error bila !res.ok.
+      const body = await api.createReport(form);
       saveMyTicket(body?.ticketCode);
       setSuccess(body);
       setTitle('');
@@ -147,6 +187,7 @@ export default function QuickReportForm() {
       setLocationName('');
       setLocationDetail('');
       setFiles([]);
+      setCandidates([]);
       setAccessPin('');
     } catch (error) {
       setErrors({ submit: error.message });
@@ -231,6 +272,23 @@ export default function QuickReportForm() {
         />
         {errors.title && <div className="gov-field-error">{errors.title}</div>}
       </div>
+
+      {candidates.length > 0 && (
+        <div className="gov-notice" role="status">
+          <AlertTriangle size={17} />
+          <div>
+            <strong>Mungkin sudah dilaporkan:</strong>
+            <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+              {candidates.map((item) => (
+                <li key={item.ticket_code}>
+                  <Link to={`/lacak?ticket=${encodeURIComponent(item.ticket_code)}`}>{item.ticket_code}</Link>{' '}
+                  — {item.title} ({timeAgo(item.created_at)}, {item.support_count || 0} dukungan)
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       <div className={`gov-field${errors.description ? ' is-error' : ''}`}>
         <div className="gov-field-label">
@@ -346,15 +404,15 @@ export default function QuickReportForm() {
       <div className={`gov-field${errors.photo ? ' is-error' : ''}`}>
         <div className="gov-field-label">
           <span>
-            <Camera size={13} /> Bukti Foto / Video
+            <Camera size={13} /> Bukti Foto
           </span>
-          <small>Hingga 3 foto, maks 6 MB</small>
+          <small>Hingga 3 foto (JPG/PNG/WEBP), maks 6 MB</small>
         </div>
         {files.length ? (
           <div style={{ display: 'grid', gap: 8 }}>
             {files.map((file, index) => (
               <div key={`${file.name}-${index}`} className="gov-preview">
-                <img src={URL.createObjectURL(file)} alt={`Pratinjau ${file.name}`} />
+                {previews[index] ? <img src={previews[index]} alt={`Pratinjau ${file.name}`} /> : null}
                 <div>
                   <strong>{file.name}</strong>
                   <small>{Math.round(file.size / 1024)} KB</small>

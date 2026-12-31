@@ -21,27 +21,27 @@ const STEPS = [
     n: '01',
     title: 'Laporan Diterima & Validasi',
     body: 'Laporan masuk otomatis dan diverifikasi petugas untuk memastikan data lengkap.',
-    time: 'Maks. 1x24 jam',
+    time: 'Target < 1×24 jam',
     icon: Inbox,
   },
   {
     n: '02',
     title: 'Disposisi ke Tim Lapangan',
-    body: 'Laporan diteruskan ke unit teknis sesuai sektor layanan dan wilayah kejadian.',
-    time: 'Maks. 2 hari kerja',
+    body: 'Laporan diteruskan ke unit teknis sesuai kategori kerusakan dan tingkat urgensi.',
+    time: 'Darurat: 4 jam',
     icon: Wrench,
   },
   {
     n: '03',
     title: 'Proses Penanganan & Bukti Foto',
     body: 'Petugas menindaklanjuti di lapangan dan mengunggah bukti sebelum & sesudah.',
-    time: 'Maks. 5 hari kerja',
+    time: 'Sedang: 3 hari · Rendah: 7 hari',
     icon: Camera,
   },
   {
     n: '04',
     title: 'Konfirmasi & Selesai',
-    body: 'Pelapor mengonfirmasi hasil penanganan dan memberi penilaian kepuasan.',
+    body: 'Pelapor memantau hasil penanganan dan memberi penilaian kepuasan.',
     time: 'Setelah bukti diunggah',
     icon: CheckCircle,
   },
@@ -174,11 +174,11 @@ export default function Home() {
               <span className="gov-metric-icon" aria-hidden="true">
                 <Wrench size={18} />
               </span>
-              <span className="gov-metric-label">Rata-rata Waktu Respons</span>
+              <span className="gov-metric-label">Median Waktu Penanganan</span>
               <span className="gov-metric-value">
                 {formatMinutes(summary?.median?.perbaikanMenit ?? null)}
               </span>
-              <small>Median waktu penanganan</small>
+              <small>Dari laporan masuk hingga selesai</small>
             </div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-const CACHE = 'laporlingkungan-warga-v2';
+const CACHE = 'laporlingkungan-warga-v3';
 const SHELL = [
   '/',
   '/index.html',

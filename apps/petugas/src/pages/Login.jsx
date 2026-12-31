@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { api } from '@shared/api.js';
 import { useAuth } from '@shared/lib/auth.jsx';
 import { PUBLIC_HOME_URL } from '@shared/lib/urls.js';
 import { Alert, Spinner } from '@shared/components/ui.jsx';
-import { ArrowRight, ShieldCheck, Ticket, Wrench } from '@shared/components/icons.jsx';
+import { ArrowRight, Lock, ShieldCheck, Ticket, Wrench } from '@shared/components/icons.jsx';
 
 const DEMO_ACCOUNTS = [
   {
@@ -30,9 +31,14 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [pending, setPending] = useState('');
+  const [demoEnabled, setDemoEnabled] = useState(false);
 
   useEffect(() => {
     window.scrollTo({ top: 0 });
+    api
+      .authConfig()
+      .then((cfg) => setDemoEnabled(Boolean(cfg?.demoEnabled)))
+      .catch(() => setDemoEnabled(false));
   }, []);
 
   useEffect(() => {
@@ -48,7 +54,17 @@ export default function Login() {
     try {
       const account = await login(email.trim(), password);
       const fallback = location.state?.from;
-      navigate(fallback && fallback.startsWith('/dashboard') ? fallback : account.role === 'admin' ? '/dashboard' : '/dashboard/teknisi');
+      const safeFallback =
+        typeof fallback === 'string' && fallback.startsWith('/') && !fallback.startsWith('//') && fallback !== '/login'
+          ? fallback
+          : null;
+      const allowedAdminPath = safeFallback && (safeFallback.startsWith('/dashboard') || safeFallback.startsWith('/akun'));
+      const allowedTechPath = safeFallback && safeFallback.startsWith('/dashboard/teknisi');
+      if (account.role === 'admin') {
+        navigate(allowedAdminPath ? safeFallback : '/dashboard');
+      } else {
+        navigate(allowedTechPath ? safeFallback : '/dashboard/teknisi');
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -112,36 +128,44 @@ export default function Login() {
             <div className="login-head">
               <span className="login-eyebrow">Akses terproteksi</span>
               <h2>Masuk ke dashboard</h2>
-              <p>Gunakan akun petugas, atau coba langsung dengan akun demo di bawah.</p>
+              <p>
+                {demoEnabled
+                  ? 'Gunakan akun petugas, atau coba dengan akun demo yang sedang diaktifkan.'
+                  : 'Masukkan kredensial akun petugas resmi Anda. Akses dibatasi dan setiap percobaan dicatat.'}
+              </p>
             </div>
 
             {error && <Alert tone="error">{error}</Alert>}
 
-            <div className="demo-grid">
-              {DEMO_ACCOUNTS.map((account) => {
-                const Icon = account.icon;
-                return (
-                  <button
-                    key={account.role}
-                    type="button"
-                    className={`demo-btn demo-${account.role}`}
-                    onClick={() => handleDemo(account.role)}
-                    disabled={Boolean(pending)}
-                  >
-                    <span className="demo-icon">{pending === account.role ? <Spinner size={18} /> : <Icon size={18} />}</span>
-                    <span>
-                      <strong>{account.label}</strong>
-                      <small>{account.name}</small>
-                    </span>
-                    <ArrowRight size={16} className="demo-arrow" />
-                  </button>
-                );
-              })}
-            </div>
+            {demoEnabled && (
+              <>
+                <div className="demo-grid">
+                  {DEMO_ACCOUNTS.map((account) => {
+                    const Icon = account.icon;
+                    return (
+                      <button
+                        key={account.role}
+                        type="button"
+                        className={`demo-btn demo-${account.role}`}
+                        onClick={() => handleDemo(account.role)}
+                        disabled={Boolean(pending)}
+                      >
+                        <span className="demo-icon">{pending === account.role ? <Spinner size={18} /> : <Icon size={18} />}</span>
+                        <span>
+                          <strong>{account.label}</strong>
+                          <small>{account.name}</small>
+                        </span>
+                        <ArrowRight size={16} className="demo-arrow" />
+                      </button>
+                    );
+                  })}
+                </div>
 
-            <div className="login-divider">
-              <span>atau masuk dengan akun</span>
-            </div>
+                <div className="login-divider">
+                  <span>atau masuk dengan akun</span>
+                </div>
+              </>
+            )}
 
             <form onSubmit={handleLogin} className="login-form">
               <label className="field">
@@ -173,10 +197,19 @@ export default function Login() {
             </form>
 
             <div className="login-hint">
-              <strong>Akun demo:</strong>
-              <span>admin@laporlingkungan.id · budi@laporlingkungan.id</span>
-              <span>Password: demo1234</span>
+              <strong>
+                <Lock size={13} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                Keamanan Aktif
+              </strong>
+              <span>5× percobaan gagal akan mengunci akun selama 15 menit.</span>
+              <span>Sesi berakhir otomatis setelah 30 menit tidak aktif (maks. 12 jam).</span>
             </div>
+
+            <form method="post" action="/__gate/logout" style={{ marginTop: 10 }}>
+              <button type="submit" className="btn btn-ghost btn-block btn-sm">
+                <Lock size={14} /> Kunci Kembali Gerbang Petugas
+              </button>
+            </form>
 
             <a href={PUBLIC_HOME_URL} className="login-footer-link" target="_blank" rel="noreferrer">
               Kembali ke portal warga <ArrowRight size={14} />
