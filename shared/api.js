@@ -35,9 +35,9 @@ export const api = {
       body: JSON.stringify({ pin }),
     }),
   reportComments: (code, pin) =>
-    request(
-      `/api/public/reports/${encodeURIComponent(code)}/comments${pin ? `?pin=${encodeURIComponent(pin)}` : ''}`
-    ),
+    request(`/api/public/reports/${encodeURIComponent(code)}/comments`, {
+      headers: pin ? { 'x-access-pin': String(pin) } : undefined,
+    }),
   postComment: (code, payload) =>
     request(`/api/public/reports/${encodeURIComponent(code)}/comments`, {
       method: 'POST',
@@ -68,10 +68,17 @@ export const api = {
   createReport: (formData) => request('/api/reports', { method: 'POST', body: formData }),
 
   me: () => request('/api/auth/me'),
+  authConfig: () => request('/api/auth/config'),
   login: (email, password) =>
     request('/api/auth/login', { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ email, password }) }),
   demoLogin: (role) =>
     request('/api/auth/demo', { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ role }) }),
+  changePassword: (currentPassword, newPassword) =>
+    request('/api/auth/change-password', {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
 
   adminOverview: (params = {}) => {
@@ -100,6 +107,13 @@ export const api = {
       headers: jsonHeaders,
       body: JSON.stringify({ technicianId }),
     }),
+  adminComments: (id) => request(`/api/admin/reports/${id}/comments`),
+  adminPostComment: (id, body) =>
+    request(`/api/admin/reports/${id}/comments`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ body }),
+    }),
 
   adminUsers: () => request('/api/admin/users'),
   adminCreateUser: (payload) =>
@@ -116,4 +130,11 @@ export const api = {
   techOverview: () => request('/api/tech/reports'),
   techStart: (id) => request(`/api/tech/reports/${id}/start`, { method: 'POST' }),
   techComplete: (id, formData) => request(`/api/tech/reports/${id}/complete`, { method: 'POST', body: formData }),
+  techComments: (id) => request(`/api/tech/reports/${id}/comments`),
+  techPostComment: (id, body) =>
+    request(`/api/tech/reports/${id}/comments`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ body }),
+    }),
 };

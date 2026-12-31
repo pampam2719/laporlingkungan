@@ -133,4 +133,69 @@ test('laporan terkunci tidak tampil di feed dan terbuka dengan PIN', async () =>
 
   const invalidKind = await createReport(pair.warga, { kind: 'aspirasi' });
   assert.equal(invalidKind.status, 400);
+
+  // Regresi: respons POST /api/reports tidak boleh membocorkan hash PIN atau nomor telepon.
+  assert.equal('access_pin_hash' in body.report, false, 'access_pin_hash tidak boleh dikembalikan ke klien');
+  assert.equal('reporter_phone' in body.report, false, 'reporter_phone tidak boleh dikembalikan ke klien');
+
+  // Regresi: pencarian laporan serupa tidak boleh membocorkan laporan rahasia.
+  const similar = await fetch(
+    `${pair.warga}/api/public/reports/similar?title=${encodeURIComponent('Pungli di pos keamanan kota')}`
+  ).then(json);
+  assert.equal(similar.candidates.some((row) => row.ticket_code === body.ticketCode), false);
+
+  // Regresi: laporan rahasia tidak boleh didukung secara publik atau dinilai tanpa PIN.
+  const supportPrivate = await fetch(`${pair.warga}/api/public/reports/${encodeURIComponent(body.ticketCode)}/support`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(supportPrivate.status, 403);
+
+  const ratePrivate = await fetch(`${pair.warga}/api/public/reports/${encodeURIComponent(body.ticketCode)}/rating`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ score: 5 }),
+  });
+  assert.equal(ratePrivate.status, 403);
+});
+
+test('feed publik menghormati flag anonim dan merapikan nama dengan tanda kurung', async () => {
+  const anon = await createReport(pair.warga, {
+    title: 'Tiang listrik miring di taman kota',
+    reporterName: 'Andi Wijaya',
+    anonymous: '1',
+  });
+  assert.equal(anon.status, 201);
+  const anonBody = await json(anon);
+
+  const named = await createReport(pair.warga, {
+    title: 'Trotoar rusak dekat halte selatan',
+    reporterName: 'Dimas (Karang Taruna)',
+    anonymous: '0',
+  });
+  assert.equal(named.status, 201);
+  const namedBody = await json(named);
+
+  const feed = await fetch(`${pair.warga}/api/public/reports?limit=50`).then(json);
+  const anonRow = feed.reports.find((row) => row.ticket_code === anonBody.ticketCode);
+  const namedRow = feed.reports.find((row) => row.ticket_code === namedBody.ticketCode);
+
+  assert.equal(anonRow.anonymous, true);
+  assert.equal(anonRow.reporter_name, 'Warga Anonim');
+  assert.equal(namedRow.anonymous, false);
+  assert.equal(namedRow.reporter_name, 'Dimas');
+});
+
+test('upload palsu yang bukan gambar valid ditolak server', async () => {
+  const form = new FormData();
+  form.append('title', 'Uji upload file palsu berbahaya');
+  form.append('category', 'Penerangan');
+  form.append('locationName', 'Jl. Pengujian No. 1');
+  form.append('urgency', 'Sedang');
+  form.append('photo', new Blob(['<script>alert(1)</script>'], { type: 'image/png' }), 'evil.png');
+
+  const res = await fetch(`${pair.warga}/api/reports`, { method: 'POST', body: form });
+  assert.equal(res.status, 400);
+  assert.match((await json(res)).error, /valid/);
 });

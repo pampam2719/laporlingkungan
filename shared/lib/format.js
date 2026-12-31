@@ -97,6 +97,15 @@ export function formatDuration(ms) {
   return `${Math.round(hours / 24)} hari`;
 }
 
+export function parsePhotos(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+  return String(value)
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 export function slaMeta(sla) {
   if (!sla) return { label: '—', short: '—', tone: 'netral' };
   const base = SLA_META[sla.state] || { label: sla.state, short: sla.state, tone: 'netral' };

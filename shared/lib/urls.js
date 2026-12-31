@@ -1,7 +1,7 @@
 // Dua web berjalan di origin yang benar-benar terpisah.
-// Development: Vite 5173 (warga) & 5174 (petugas), API 8787 lewat proxy.
-// Produksi: server statis masing-masing di 8080 (warga) & 8081 (petugas),
-// keduanya memakai API + database yang sama di 8787.
+// Development: Vite 5173 (warga -> API 8788) & 5174 (petugas -> API 8787) lewat proxy.
+// Produksi: server statis masing-masing di 8080 (warga -> API 8788) & 8081 (petugas -> API 8787),
+// dengan database terpisah yang disinkronkan lewat /internal/sync.
 const host = typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1';
 const protocol = typeof window !== 'undefined' ? window.location.protocol : 'http:';
 

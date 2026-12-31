@@ -113,6 +113,7 @@ export async function startPair() {
         UPLOAD_DIR: path.join(tmpDir, 'uploads'),
         PEER_API_URL: `http://127.0.0.1:${peer}`,
         SYNC_TOKEN,
+        ALLOW_DEMO: '1',
         LOG_LEVEL: 'error',
         // Penyapu SLA dipercepat agar eskalasi otomatis bisa diuji tanpa menunggu 60 detik.
         SLA_SWEEP_MS: '800',

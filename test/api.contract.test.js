@@ -97,6 +97,54 @@ test('rute admin dilindungi login dan peran', async () => {
     headers: { cookie: admin.cookie },
   });
   assert.equal(wrongPortal.status, 404);
+
+  // Stream SSE di API petugas wajib login.
+  const sseAnon = await fetch(`${pair.petugas}/api/events`);
+  assert.equal(sseAnon.status, 401);
+
+  // Konfigurasi auth harus tersedia untuk halaman login petugas.
+  const authCfg = await fetch(`${pair.petugas}/api/auth/config`).then(json);
+  assert.equal(typeof authCfg.demoEnabled, 'boolean');
+});
+
+test('ganti password dan lockout akun setelah gagal login berulang', async () => {
+  const wrongOld = await fetch(`${pair.petugas}/api/auth/change-password`, {
+    method: 'POST',
+    headers: { cookie: teknisi.cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword: 'salah', newPassword: 'PasswordBaru123!' }),
+  });
+  assert.equal(wrongOld.status, 401);
+
+  const tooShort = await fetch(`${pair.petugas}/api/auth/change-password`, {
+    method: 'POST',
+    headers: { cookie: teknisi.cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword: 'demo1234', newPassword: 'pendek' }),
+  });
+  assert.equal(tooShort.status, 400);
+
+  // 5× gagal login pada akun agus harus mengunci akun (429).
+  for (let i = 1; i <= 4; i += 1) {
+    const attempt = await fetch(`${pair.petugas}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'agus@laporlingkungan.id', password: `salah-${i}` }),
+    });
+    assert.equal(attempt.status, 401);
+  }
+  const fifth = await fetch(`${pair.petugas}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'agus@laporlingkungan.id', password: 'salah-5' }),
+  });
+  assert.equal(fifth.status, 429);
+
+  // Bahkan password benar tetap ditolak sementara akun masih terkunci.
+  const duringLock = await fetch(`${pair.petugas}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'agus@laporlingkungan.id', password: 'demo1234' }),
+  });
+  assert.equal(duringLock.status, 429);
 });
 
 test('alur verifikasi, penugasan, dan penyelesaian berjalan sesuai aturan', async () => {

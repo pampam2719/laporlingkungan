@@ -77,7 +77,7 @@ export default function PortalLayout() {
               rel="noreferrer"
               className="gov-btn gov-btn-primary"
             >
-              Masuk / Daftar
+              Portal Petugas
             </a>
             <button
               type="button"
@@ -138,6 +138,9 @@ export default function PortalLayout() {
                 <strong>Nomor darurat 24 jam:</strong>
               </p>
               <ul className="gov-footer-emergency">
+                <li>
+                  Layanan Darurat Terpadu <a href="tel:112">112</a>
+                </li>
                 <li>
                   Ambulans <a href="tel:118">118</a>
                 </li>

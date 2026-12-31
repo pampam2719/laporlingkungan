@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Clock, Copy, Loader, X } from './icons.jsx';
-import { STATUS_META, formatDateTime, slaMeta, statusMeta, urgencyMeta } from '../lib/format.js';
+import { STATUS_META, formatDateTime, parsePhotos, slaMeta, statusMeta, urgencyMeta } from '../lib/format.js';
 
 export function StatusBadge({ status, short = false }) {
   const meta = statusMeta(status);
@@ -40,7 +40,9 @@ export function LivePill({ connected }) {
 }
 
 export function PhotoCompare({ before, after, compact = false }) {
-  if (!before && !after) {
+  const beforeList = parsePhotos(before);
+  const afterList = parsePhotos(after);
+  if (!beforeList.length && !afterList.length) {
     return (
       <div className={`photo-empty ${compact ? 'photo-empty-sm' : ''}`}>
         <span>Tidak ada foto bukti</span>
@@ -48,19 +50,29 @@ export function PhotoCompare({ before, after, compact = false }) {
     );
   }
   return (
-    <div className={`photo-compare ${after ? 'has-after' : 'single'} ${compact ? 'is-compact' : ''}`}>
-      {before && (
-        <figure className="photo-pane">
-          <img src={before} alt="Foto bukti kerusakan sebelum perbaikan" loading="lazy" />
-          <figcaption>Sebelum</figcaption>
+    <div className={`photo-compare ${afterList.length ? 'has-after' : 'single'} ${compact ? 'is-compact' : ''}`}>
+      {beforeList.map((src, index) => (
+        <figure className="photo-pane" key={`before-${src}-${index}`}>
+          <img
+            src={src}
+            alt={`Foto bukti kerusakan sebelum perbaikan${beforeList.length > 1 ? ` (${index + 1})` : ''}`}
+            loading="lazy"
+          />
+          <figcaption>{beforeList.length > 1 ? `Sebelum (${index + 1}/${beforeList.length})` : 'Sebelum'}</figcaption>
         </figure>
-      )}
-      {after && (
-        <figure className="photo-pane">
-          <img src={after} alt="Foto bukti setelah perbaikan" loading="lazy" />
-          <figcaption className="after">Sesudah</figcaption>
+      ))}
+      {afterList.map((src, index) => (
+        <figure className="photo-pane" key={`after-${src}-${index}`}>
+          <img
+            src={src}
+            alt={`Foto bukti setelah perbaikan${afterList.length > 1 ? ` (${index + 1})` : ''}`}
+            loading="lazy"
+          />
+          <figcaption className="after">
+            {afterList.length > 1 ? `Sesudah (${index + 1}/${afterList.length})` : 'Sesudah'}
+          </figcaption>
         </figure>
-      )}
+      ))}
     </div>
   );
 }
