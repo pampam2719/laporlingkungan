@@ -43,6 +43,8 @@ const SCHEMA = `
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin', 'teknisi')),
     is_active INTEGER NOT NULL DEFAULT 1,
+    failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
     created_at TEXT NOT NULL
   );
 
@@ -113,6 +115,7 @@ const SCHEMA = `
     token TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL,
+    last_seen_at TEXT,
     expires_at TEXT NOT NULL
   );
 
@@ -147,6 +150,17 @@ const SCHEMA = `
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT
   );
+
+  -- Event sinkronisasi yang gagal permanen (4xx / melewati batas retry)
+  -- dipindahkan ke sini agar tidak memblokir antrean maupun hilang diam-diam.
+  CREATE TABLE IF NOT EXISTS sync_dead_letter (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    failed_at TEXT NOT NULL
+  );
 `;
 
 // Buka database milik portal ini, buat skema, lalu isi data awal bila kosong.
@@ -165,6 +179,17 @@ function migrate() {
   const columns = db.prepare('PRAGMA table_info(users)').all().map((row) => row.name);
   if (!columns.includes('is_active')) {
     db.exec('ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!columns.includes('failed_login_attempts')) {
+    db.exec('ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!columns.includes('locked_until')) {
+    db.exec('ALTER TABLE users ADD COLUMN locked_until TEXT');
+  }
+
+  const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all().map((row) => row.name);
+  if (!sessionColumns.includes('last_seen_at')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN last_seen_at TEXT');
   }
 
   // Kolom SLA: kapan laporan otomatis dieskalasi karena melewati tenggat.
@@ -193,6 +218,14 @@ function migrate() {
   }
   if (!reportColumns.includes('is_private')) {
     db.exec('ALTER TABLE reports ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Migrasi gambar seed dari .jpg (yang tidak ada di repo) ke .svg bawaan.
+  for (const name of ['lampu-mati', 'lampu-baik', 'jalan-berlubang', 'saluran-tersumbat', 'taman-rusak', 'pohon-tumbang']) {
+    const oldPath = `/uploads/seed/${name}.jpg`;
+    const newPath = `/uploads/seed/${name}.svg`;
+    db.prepare('UPDATE reports SET photo_before = ? WHERE photo_before = ?').run(newPath, oldPath);
+    db.prepare('UPDATE reports SET photo_after = ? WHERE photo_after = ?').run(newPath, oldPath);
   }
 }
 
@@ -288,14 +321,17 @@ function seed() {
     // kolom ini, dan nomor pengurus lama tidak boleh beredar di UI.
     insert.run('Sari Wulandari', 'admin@laporlingkungan.id', null, 'Koordinator Kota', null, passwordHash, 'admin', now);
     insert.run('Budi Santoso', 'budi@laporlingkungan.id', null, 'Teknisi Lapangan', 'Penerangan & Kelistrikan', passwordHash, 'teknisi', now);
-    insert.run('Agus Prasetyo', 'agus@laporlingkungan.id', '0857-8899-1122', 'Teknisi Lapangan', 'Jalan, Drainase & Bangunan', passwordHash, 'teknisi', now);
+    insert.run('Agus Prasetyo', 'agus@laporlingkungan.id', null, 'Teknisi Lapangan', 'Jalan, Drainase & Bangunan', passwordHash, 'teknisi', now);
   }
 
-  // Dukungan demo tetap diisi walau laporan sudah ada (database lama).
-  seedSupports();
-
   const reportCount = db.prepare('SELECT COUNT(*) AS total FROM reports').get().total;
-  if (reportCount > 0) return;
+  if (reportCount > 0) {
+    seedSupports();
+    return;
+  }
+
+  const seedYear = new Date().getFullYear();
+  const code = (n) => `#LPR-${seedYear}-${String(n).padStart(3, '0')}`;
 
   const day = 86_400_000;
   const now = Date.now();
@@ -314,7 +350,7 @@ function seed() {
 
   const seedRows = [
     {
-      ticket_code: '#LPR-2026-001',
+      ticket_code: code(1),
       reporter_name: 'Ibu Ratna',
       reporter_phone: '0812-3456-7890',
       title: 'Lampu Jalan Mati di Gang Melati',
@@ -326,8 +362,8 @@ function seed() {
       urgency: 'Sedang',
       status: 'selesai',
       assigned_to: budi.id,
-      photo_before: '/uploads/seed/lampu-mati.jpg',
-      photo_after: '/uploads/seed/lampu-baik.jpg',
+      photo_before: '/uploads/seed/lampu-mati.svg',
+      photo_after: '/uploads/seed/lampu-baik.svg',
       technician_note:
         'Penggantian bola lampu LED 40W dan pemeriksaan kabel pada panel. Lampu sudah menyala normal dan diuji selama dua malam.',
       created_at: iso(6 * day + 3 * 3600_000),
@@ -336,7 +372,7 @@ function seed() {
       completed_at: iso(4 * day + 2 * 3600_000),
     },
     {
-      ticket_code: '#LPR-2026-002',
+      ticket_code: code(2),
       reporter_name: 'Pak Hendra',
       reporter_phone: '0856-7788-3344',
       title: 'Jalan Berlubang di Jl. Kenanga',
@@ -348,14 +384,14 @@ function seed() {
       urgency: 'Darurat',
       status: 'dikerjakan',
       assigned_to: agus.id,
-      photo_before: '/uploads/seed/jalan-berlubang.jpg',
+      photo_before: '/uploads/seed/jalan-berlubang.svg',
       technician_note: null,
       created_at: iso(3 * day + 5 * 3600_000),
       verified_at: iso(3 * day + 4 * 3600_000),
       started_at: iso(1 * day + 4 * 3600_000),
     },
     {
-      ticket_code: '#LPR-2026-003',
+      ticket_code: code(3),
       reporter_name: 'Bu Yuni',
       reporter_phone: '0821-9988-7766',
       title: 'Saluran Air Tersumbat di Gang Anggrek',
@@ -367,13 +403,13 @@ function seed() {
       urgency: 'Sedang',
       status: 'diterima',
       assigned_to: budi.id,
-      photo_before: '/uploads/seed/saluran-tersumbat.jpg',
+      photo_before: '/uploads/seed/saluran-tersumbat.svg',
       technician_note: null,
       created_at: iso(2 * day + 6 * 3600_000),
       verified_at: iso(2 * day + 3 * 3600_000),
     },
     {
-      ticket_code: '#LPR-2026-004',
+      ticket_code: code(4),
       reporter_name: 'Dimas (Karang Taruna)',
       reporter_phone: '0899-1122-3344',
       title: 'Bangku Taman Baca Rusak',
@@ -385,12 +421,12 @@ function seed() {
       urgency: 'Rendah',
       status: 'menunggu',
       assigned_to: null,
-      photo_before: '/uploads/seed/taman-rusak.jpg',
+      photo_before: '/uploads/seed/taman-rusak.svg',
       technician_note: null,
       created_at: iso(6 * 3600_000),
     },
     {
-      ticket_code: '#LPR-2026-005',
+      ticket_code: code(5),
       reporter_name: 'Pak Slamet',
       reporter_phone: '0813-2211-8899',
       title: 'Pohon Tumbang Menutup Akses Jalan',
@@ -403,7 +439,7 @@ function seed() {
       rejection_reason:
         'Lokasi berada di badan jalan kabupaten, bukan aset pemerintah kota. Laporan sudah diteruskan ke Dinas Perhubungan (call center 112) untuk penanganan alat berat.',
       assigned_to: null,
-      photo_before: '/uploads/seed/pohon-tumbang.jpg',
+      photo_before: '/uploads/seed/pohon-tumbang.svg',
       technician_note: null,
       created_at: iso(1 * day + 2 * 3600_000),
       rejected_at: iso(22 * 3600_000),
@@ -513,10 +549,10 @@ function seed() {
     }
   }
 
-  // Seed #LPR-2026-001..005, so the next submitted ticket continues at 006.
+  // Seed #LPR-<tahun>-001..005, so the next submitted ticket continues at 006.
   db.prepare(
-    'INSERT INTO counters (year, last_seq) VALUES (2026, 5) ON CONFLICT(year) DO UPDATE SET last_seq = 5'
-  ).run();
+    'INSERT INTO counters (year, last_seq) VALUES (?, 5) ON CONFLICT(year) DO UPDATE SET last_seq = 5'
+  ).run(seedYear);
 
   seedSupports();
 }
@@ -527,23 +563,27 @@ function seedSupports() {
   const existing = db.prepare('SELECT COUNT(*) AS total FROM report_supports').get().total;
   if (existing > 0) return;
 
+  const year = new Date().getFullYear();
+  const code = (n) => `#LPR-${year}-${String(n).padStart(3, '0')}`;
   const rows = [
-    ['seed-support-001', '#LPR-2026-001', 'Ibu Ratna', 'Warga Jl. Melati'],
-    ['seed-support-002', '#LPR-2026-002', 'Pak Hendra', 'Warga Jl. Kenanga'],
-    ['seed-support-003', '#LPR-2026-002', 'Joko', 'Pengendara motor'],
-    ['seed-support-004', '#LPR-2026-002', 'Bu Sri', 'Pemilik warung'],
-    ['seed-support-005', '#LPR-2026-002', 'Dimas', 'Karang Taruna'],
-    ['seed-support-006', '#LPR-2026-003', 'Bu Yuni', 'Warga Gang Anggrek'],
-    ['seed-support-007', '#LPR-2026-003', 'Pak Hendro', 'Pengurus Kota'],
-    ['seed-support-008', '#LPR-2026-003', 'Rina', 'Warga Gang Anggrek'],
-    ['seed-support-009', '#LPR-2026-004', 'Dimas', 'Karang Taruna'],
+    ['seed-support-001', code(1), 'Ibu Ratna', 'Warga Jl. Melati'],
+    ['seed-support-002', code(2), 'Pak Hendra', 'Warga Jl. Kenanga'],
+    ['seed-support-003', code(2), 'Joko', 'Pengendara motor'],
+    ['seed-support-004', code(2), 'Bu Sri', 'Pemilik warung'],
+    ['seed-support-005', code(2), 'Dimas', 'Karang Taruna'],
+    ['seed-support-006', code(3), 'Bu Yuni', 'Warga Gang Anggrek'],
+    ['seed-support-007', code(3), 'Pak Hendro', 'Pengurus Kota'],
+    ['seed-support-008', code(3), 'Rina', 'Warga Gang Anggrek'],
+    ['seed-support-009', code(4), 'Dimas', 'Karang Taruna'],
   ];
 
   const insert = db.prepare(
     'INSERT OR IGNORE INTO report_supports (support_id, report_id, reporter_name, created_at) VALUES (?, ?, ?, ?)'
   );
   for (const [supportId, ticketCode, name, note] of rows) {
-    const report = db.prepare('SELECT id, created_at FROM reports WHERE ticket_code = ?').get(ticketCode);
+    const report =
+      db.prepare('SELECT id, created_at FROM reports WHERE ticket_code = ?').get(ticketCode) ||
+      db.prepare('SELECT id, created_at FROM reports WHERE ticket_code = ?').get(ticketCode.replace(String(year), '2026'));
     if (!report) continue;
     insert.run(supportId, report.id, `${name}${note ? ` (${note})` : ''}`, report.created_at);
   }

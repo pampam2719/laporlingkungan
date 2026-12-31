@@ -26,6 +26,7 @@ import { SLA_HOURS, slaFor, summarizeSla } from './sla.js';
 import { findDuplicates } from './duplicates.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const seedAssetsDir = path.join(__dirname, 'seed-assets');
 // UPLOAD_DIR dipakai test agar unggahan tidak mengotori folder server/uploads.
 const uploadDir = process.env.UPLOAD_DIR
   ? path.resolve(process.env.UPLOAD_DIR)
@@ -42,15 +43,39 @@ const PORT = Number(process.env.PORT || DEFAULT_PORTS[ROLE]);
 const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', `${ROLE}.db`);
 const PEER_URL =
   process.env.PEER_API_URL || (ROLE === 'warga' ? 'http://127.0.0.1:8787' : 'http://127.0.0.1:8788');
+const IS_PROD = process.env.NODE_ENV === 'production';
+const DEMO_ENABLED = process.env.ALLOW_DEMO === '1';
+const BIND_HOST = process.env.HOST || (ROLE === 'petugas' ? process.env.STAFF_HOST || '127.0.0.1' : '0.0.0.0');
 const SYNC_TOKEN = process.env.SYNC_TOKEN || 'laporlingkungan-internal';
+if (IS_PROD && !process.env.SYNC_TOKEN) {
+  log('warn', 'security.default_sync_token', {
+    message: 'SYNC_TOKEN belum diset di environment produksi; segera atur secret acak yang kuat.',
+  });
+}
 
 initDb(DB_FILE);
 
 const app = express();
 const SESSION_COOKIE = 'll_session';
-const SESSION_DAYS = 7;
+// Sesi petugas lebih singkat (12 jam) dengan idle timeout 30 menit.
+const SESSION_HOURS = ROLE === 'petugas' ? 12 : 24 * 7;
+const SESSION_IDLE_MS = ROLE === 'petugas' ? 30 * 60_000 : 7 * 86_400_000;
+const MAX_FAILED_LOGINS = 5;
+const LOCKOUT_MS = 15 * 60_000;
 
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', ROLE === 'petugas' ? 'DENY' : 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+  if (ROLE === 'petugas') {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.setHeader('Cache-Control', 'no-store');
+  }
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -72,14 +97,146 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use('/uploads', express.static(uploadDir, { maxAge: '1d' }));
+// Aset ilustrasi demo bawaan repo (tidak tergantung folder uploads/ yang di-gitignore).
+app.use(
+  '/uploads/seed',
+  express.static(seedAssetsDir, {
+    maxAge: '1d',
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+    },
+  })
+);
+app.use(
+  '/uploads',
+  express.static(uploadDir, {
+    maxAge: '1d',
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'");
+    },
+  })
+);
+
+/* ---------------------------- rate limiter ---------------------------- */
+
+function createRateLimiter({ windowMs, max, message, keyFn }) {
+  const buckets = new Map();
+  const cleanup = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of buckets) {
+      if (entry.resetAt <= now) buckets.delete(key);
+    }
+  }, Math.max(60_000, windowMs));
+  cleanup.unref?.();
+
+  return (req, res, next) => {
+    const key = keyFn ? keyFn(req) : `${req.ip || 'local'}`;
+    const now = Date.now();
+    let entry = buckets.get(key);
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 0, resetAt: now + windowMs };
+      buckets.set(key, entry);
+    }
+    entry.count += 1;
+    if (entry.count > max) {
+      const retryAfter = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({ error: message || 'Terlalu banyak permintaan. Silakan coba lagi nanti.' });
+    }
+    return next();
+  };
+}
+
+const loginLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 20,
+  message: 'Terlalu banyak percobaan login. Coba lagi dalam beberapa menit.',
+});
+const unlockLimiter = createRateLimiter({
+  windowMs: 10 * 60_000,
+  max: 12,
+  keyFn: (req) => `${req.ip || 'local'}:${String(req.params.code || '').toUpperCase()}`,
+  message: 'Terlalu banyak percobaan PIN. Coba lagi dalam 10 menit.',
+});
+const reportLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 30,
+  message: 'Terlalu banyak laporan dikirim dari jaringan ini. Coba lagi nanti.',
+});
+const interactionLimiter = createRateLimiter({
+  windowMs: 10 * 60_000,
+  max: 40,
+  message: 'Terlalu banyak interaksi. Silakan tunggu sebentar.',
+});
 
 /* ------------------------------- uploads ------------------------------ */
+
+const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+function safeExtForMime(originalname, mimetype) {
+  const raw = path.extname(originalname || '').toLowerCase();
+  if (ALLOWED_IMAGE_EXTS.has(raw)) return raw;
+  if (mimetype === 'image/png') return '.png';
+  if (mimetype === 'image/webp') return '.webp';
+  return '.jpg';
+}
+
+function hasValidImageMagic(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(12);
+    const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+    fs.closeSync(fd);
+    if (bytesRead < 3) return false;
+    // JPEG: FF D8 FF
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+      bytesRead >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    ) {
+      return true;
+    }
+    // WEBP: RIFF....WEBP
+    if (
+      bytesRead >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function cleanupUploadedFiles(files) {
+  if (!Array.isArray(files)) return;
+  for (const file of files) {
+    if (!file?.path) continue;
+    try {
+      fs.rmSync(file.path, { force: true });
+    } catch {
+      // Abaikan kegagalan hapus file sementara.
+    }
+  }
+}
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadDir),
   filename: (_req, file, cb) => {
-    const ext = (path.extname(file.originalname) || '.jpg').toLowerCase().slice(0, 6);
+    const ext = safeExtForMime(file.originalname, file.mimetype);
     cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
   },
 });
@@ -88,8 +245,8 @@ const upload = multer({
   storage,
   limits: { fileSize: 6 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    if (!file.mimetype.startsWith('image/')) {
-      cb(new Error('File bukti harus berupa gambar (JPG, PNG, atau WEBP).'));
+    if (!ALLOWED_IMAGE_MIMES.has(file.mimetype)) {
+      cb(new Error('File bukti harus berupa gambar JPG, PNG, atau WEBP.'));
       return;
     }
     cb(null, true);
@@ -98,10 +255,20 @@ const upload = multer({
 
 function uploadPhoto(req, res, next) {
   upload.array('photo', 3)(req, res, (err) => {
-    if (!err) return next();
-    const message =
-      err.code === 'LIMIT_FILE_SIZE' ? 'Ukuran tiap foto maksimal 6 MB.' : err.message || 'Gagal mengunggah foto.';
-    return res.status(400).json({ error: message });
+    if (err) {
+      const message =
+        err.code === 'LIMIT_FILE_SIZE' ? 'Ukuran tiap foto maksimal 6 MB.' : err.message || 'Gagal mengunggah foto.';
+      return res.status(400).json({ error: message });
+    }
+    if (Array.isArray(req.files) && req.files.length) {
+      for (const file of req.files) {
+        if (!hasValidImageMagic(file.path)) {
+          cleanupUploadedFiles(req.files);
+          return res.status(400).json({ error: 'Isi file bukan gambar JPG, PNG, atau WEBP yang valid.' });
+        }
+      }
+    }
+    return next();
   });
 }
 
@@ -142,6 +309,10 @@ function publishDeleted(ticketCode) {
 }
 
 app.get('/api/events', (req, res) => {
+  // Stream real-time di API petugas wajib login agar orang luar tidak bisa menguping.
+  if (ROLE === 'petugas' && !currentUser(req)) {
+    return res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
+  }
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -189,13 +360,21 @@ function currentUser(req) {
   if (!token) return null;
   const row = db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.phone, u.role, u.position, u.specialty, u.is_active, s.expires_at
+      `SELECT u.id, u.name, u.email, u.phone, u.role, u.position, u.specialty, u.is_active,
+              s.expires_at, s.last_seen_at, s.created_at
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`
     )
     .get(token);
   if (!row) return null;
-  if (new Date(row.expires_at).getTime() < Date.now()) {
+  const now = Date.now();
+  if (new Date(row.expires_at).getTime() < now) {
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    return null;
+  }
+  // Idle timeout 30 menit untuk sesi petugas.
+  const lastSeenMs = new Date(row.last_seen_at || row.created_at).getTime();
+  if (ROLE === 'petugas' && Number.isFinite(lastSeenMs) && now - lastSeenMs > SESSION_IDLE_MS) {
     db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
     return null;
   }
@@ -203,6 +382,10 @@ function currentUser(req) {
   if (!row.is_active) {
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
     return null;
+  }
+  // Perbarui last_seen_at paling sering tiap 60 detik agar tidak membebani SQLite.
+  if (!Number.isFinite(lastSeenMs) || now - lastSeenMs > 60_000) {
+    db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token = ?').run(new Date(now).toISOString(), token);
   }
   return {
     id: row.id,
@@ -230,23 +413,33 @@ function requireRole(role) {
   };
 }
 
-function createSession(res, userId) {
+function createSession(res, userId, req = null) {
   const token = crypto.randomBytes(32).toString('hex');
   const created = new Date();
-  const expires = new Date(created.getTime() + SESSION_DAYS * 86_400_000);
-  db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-    token,
-    userId,
-    created.toISOString(),
-    expires.toISOString()
-  );
+  const maxAgeMs = SESSION_HOURS * 3_600_000;
+  const expires = new Date(created.getTime() + maxAgeMs);
+  db.prepare(
+    'INSERT INTO sessions (token, user_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(token, userId, created.toISOString(), created.toISOString(), expires.toISOString());
+  const isHttps = Boolean(req?.secure || req?.headers?.['x-forwarded-proto'] === 'https');
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: ROLE === 'petugas' ? 'strict' : 'lax',
+    secure: isHttps,
     path: '/',
-    maxAge: SESSION_DAYS * 86_400_000,
+    maxAge: maxAgeMs,
   });
 }
+
+// Bersihkan sesi kedaluwarsa secara berkala agar tabel sessions tidak membengkak.
+const sessionCleanup = setInterval(() => {
+  try {
+    db.prepare('DELETE FROM sessions WHERE datetime(expires_at) < datetime(?)').run(new Date().toISOString());
+  } catch {
+    // Abaikan jika db belum siap atau ditutup.
+  }
+}, 30 * 60_000);
+sessionCleanup.unref?.();
 
 function publicUser(user) {
   if (!user) return null;
@@ -259,10 +452,16 @@ function publicUser(user) {
 // Nama pelapor disamarkan ("Budi S.") dan nomor telepon tidak pernah ikut
 // keluar, supaya kode tiket yang dibagikan tidak membuka data pribadi warga.
 function maskReporterName(name) {
-  const clean = String(name || '').trim();
+  const clean = String(name || '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/[^a-zA-Z0-9\s.'-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean || /^warga anonim$/i.test(clean)) return 'Warga Anonim';
-  const parts = clean.split(/\s+/);
-  return parts.length > 1 ? `${parts[0]} ${parts[1].charAt(0)}.` : parts[0];
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return parts[0];
+  const initial = parts[1].match(/[a-zA-Z0-9]/)?.[0];
+  return initial ? `${parts[0]} ${initial}.` : parts[0];
 }
 
 function publicReport(report) {
@@ -317,13 +516,19 @@ app.get('/api/metrics', requireAuth, requireRole('admin'), (_req, res) => {
   const outbox = db
     .prepare('SELECT COUNT(*) AS total, COALESCE(SUM(attempts), 0) AS attempts FROM sync_outbox')
     .get();
+  const deadLetter = db.prepare('SELECT COUNT(*) AS total FROM sync_dead_letter').get();
   const pending = db
     .prepare('SELECT last_error FROM sync_outbox WHERE last_error IS NOT NULL ORDER BY id DESC LIMIT 1')
     .get();
   res.json(
     metrics.snapshot({
       service: { role: ROLE, database: path.basename(DB_FILE) },
-      sync: { queueDepth: outbox.total, pendingAttempts: outbox.attempts, queueLastError: pending?.last_error ?? null },
+      sync: {
+        queueDepth: outbox.total,
+        deadLetterDepth: deadLetter.total,
+        pendingAttempts: outbox.attempts,
+        queueLastError: pending?.last_error ?? null,
+      },
       sseClients: clients.size,
       reports: publicStats().total,
     })
@@ -364,7 +569,7 @@ app.get('/api/public/reports', (req, res) => {
   }
   const rows = db
     .prepare(
-      `SELECT r.id, r.ticket_code, r.reporter_name, r.title, r.description, r.category,
+      `SELECT r.id, r.ticket_code, r.reporter_name, r.anonymous, r.is_private, r.title, r.description, r.category,
               r.location_name, r.location_detail, r.urgency, r.status, r.rejection_reason,
               r.photo_before, r.photo_after, r.technician_note, r.created_at, r.updated_at,
               r.completed_at, u.name AS technician_name,
@@ -396,7 +601,7 @@ app.get('/api/public/reports/similar', (req, res) => {
               r.urgency, r.status, r.created_at,
               (SELECT COUNT(*) FROM report_supports s WHERE s.report_id = r.id) AS support_count
        FROM reports r
-       WHERE r.status <> 'ditolak' AND r.merged_into IS NULL
+       WHERE r.status <> 'ditolak' AND r.merged_into IS NULL AND r.is_private = 0
        ORDER BY datetime(r.created_at) DESC
        LIMIT 200`
     )
@@ -424,7 +629,7 @@ app.get('/api/public/track/:code', (req, res) => {
 });
 
 // Buka laporan terkunci dengan PIN akses (hanya pemegang kode tiket).
-app.post('/api/public/track/:code/unlock', (req, res) => {
+app.post('/api/public/track/:code/unlock', unlockLimiter, (req, res) => {
   const report = getReportByCode(req.params.code);
   if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
   if (!report.is_private) return res.status(400).json({ error: 'Laporan ini tidak terkunci.' });
@@ -439,30 +644,34 @@ app.post('/api/public/track/:code/unlock', (req, res) => {
   });
 });
 
+function readAccessPin(req) {
+  return String(req.headers['x-access-pin'] || req.body?.pin || req.query?.pin || '').trim();
+}
+
+function verifyPrivateAccess(report, req) {
+  if (!report.is_private) return true;
+  const pin = readAccessPin(req);
+  return Boolean(report.access_pin_hash && pin && bcrypt.compareSync(pin, report.access_pin_hash));
+}
+
 // Komentar dua arah pada laporan publik. Laporan terkunci hanya menerima
-// komentar setelah PIN akses diverifikasi.
+// komentar setelah PIN akses diverifikasi (diutamakan lewat header x-access-pin).
 app.get('/api/public/reports/:code/comments', (req, res) => {
   const report = getReportByCode(req.params.code);
   if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
-  if (report.is_private) {
-    const pin = String(req.query?.pin || '').trim();
-    if (!report.access_pin_hash || !bcrypt.compareSync(pin, report.access_pin_hash)) {
-      return res.status(403).json({ error: 'PIN akses diperlukan untuk laporan terkunci.' });
-    }
+  if (!verifyPrivateAccess(report, req)) {
+    return res.status(403).json({ error: 'PIN akses diperlukan untuk laporan terkunci.' });
   }
   res.json({ comments: getComments(report.id) });
 });
 
-app.post('/api/public/reports/:code/comments', (req, res) => {
+app.post('/api/public/reports/:code/comments', interactionLimiter, (req, res) => {
   const report = getReportByCode(req.params.code);
   if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
-  if (report.is_private) {
-    const pin = String(req.body?.pin || '').trim();
-    if (!report.access_pin_hash || !bcrypt.compareSync(pin, report.access_pin_hash)) {
-      return res.status(403).json({ error: 'PIN akses tidak valid.' });
-    }
+  if (!verifyPrivateAccess(report, req)) {
+    return res.status(403).json({ error: 'PIN akses tidak valid.' });
   }
-  const authorName = String(req.body?.authorName || 'Warga').trim() || 'Warga';
+  const authorName = String(req.body?.authorName || 'Warga').trim().slice(0, 60) || 'Warga';
   const body = String(req.body?.body || '').trim();
   if (body.length < 2 || body.length > 500) {
     return res.status(400).json({ error: 'Komentar harus berisi 2-500 karakter.' });
@@ -482,9 +691,12 @@ app.post('/api/public/reports/:code/comments', (req, res) => {
 
 // Penilaian kepuasan warga setelah laporan selesai. Satu tiket punya satu
 // penilaian (bisa diperbarui), dan hasilnya ikut disinkronkan ke portal pasangan.
-app.post('/api/public/reports/:code/rating', (req, res) => {
+app.post('/api/public/reports/:code/rating', interactionLimiter, (req, res) => {
   const report = getReportByCode(req.params.code);
   if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
+  if (!verifyPrivateAccess(report, req)) {
+    return res.status(403).json({ error: 'PIN akses tidak valid untuk laporan terkunci.' });
+  }
   if (report.merged_into) {
     return res.status(400).json({ error: `Laporan ini sudah digabungkan ke ${report.merged_into}.` });
   }
@@ -519,7 +731,19 @@ app.post('/api/public/reports/:code/rating', (req, res) => {
 // median waktu verifikasi/perbaikan, tren 6 bulan, dan penilaian warga.
 app.get('/api/public/transparency', (_req, res) => {
   const now = Date.now();
-  const rows = db.prepare('SELECT * FROM reports').all();
+  // Kecualikan laporan duplikat yang sudah digabungkan agar angka tidak terhitung ganda.
+  const rows = db.prepare('SELECT * FROM reports WHERE merged_into IS NULL').all();
+  const mergedCount = db.prepare('SELECT COUNT(*) AS total FROM reports WHERE merged_into IS NOT NULL').get().total;
+  const counts = rows.reduce((acc, row) => ({ ...acc, [row.status]: (acc[row.status] || 0) + 1 }), {});
+  const stats = {
+    total: rows.length,
+    menunggu: counts.menunggu || 0,
+    diterima: counts.diterima || 0,
+    dikerjakan: counts.dikerjakan || 0,
+    selesai: counts.selesai || 0,
+    ditolak: counts.ditolak || 0,
+    proses: (counts.diterima || 0) + (counts.dikerjakan || 0),
+  };
   const tracked = rows.map((row) => withSla(row, now));
   const done = rows.filter((row) => row.status === 'selesai');
   const onTime = done.filter((row) => slaFor(row, now)?.state === 'selesai-tepat').length;
@@ -548,7 +772,8 @@ app.get('/api/public/transparency', (_req, res) => {
   }
 
   res.json({
-    stats: publicStats(),
+    stats,
+    mergedCount,
     kepatuhan: done.length ? Math.round((onTime / done.length) * 100) : null,
     sla: { selesaiTepat: onTime, selesaiTerlambat: done.length - onTime, aktifTerlambat: lateActive.length },
     median: {
@@ -586,7 +811,11 @@ function wargaOnly(_req, res, next) {
   return res.status(404).json({ error: 'Laporan baru hanya diterima di Portal Warga.' });
 }
 
-app.post('/api/reports', wargaOnly, uploadPhoto, (req, res) => {
+app.post('/api/reports', wargaOnly, reportLimiter, uploadPhoto, (req, res) => {
+  const fail = (status, error) => {
+    cleanupUploadedFiles(req.files);
+    return res.status(status).json({ error });
+  };
   const body = req.body || {};
   const title = String(body.title || '').trim();
   const category = String(body.category || '').trim();
@@ -597,18 +826,18 @@ app.post('/api/reports', wargaOnly, uploadPhoto, (req, res) => {
   const reporterName = String(body.reporterName || '').trim() || 'Warga Anonim';
   const reporterPhone = String(body.reporterPhone || '').trim() || null;
 
-  if (title.length < 5) return res.status(400).json({ error: 'Judul kerusakan minimal 5 karakter.' });
-  if (!CATEGORIES.includes(category)) return res.status(400).json({ error: 'Kategori fasilitas tidak valid.' });
-  if (!URGENCIES.includes(urgency)) return res.status(400).json({ error: 'Tingkat urgensi tidak valid.' });
-  if (locationName.length < 4) return res.status(400).json({ error: 'Detail lokasi wajib diisi (nama jalan/gedung).' });
-  if (!req.files || !req.files.length) return res.status(400).json({ error: 'Foto bukti kerusakan wajib diunggah.' });
+  if (title.length < 5) return fail(400, 'Judul kerusakan minimal 5 karakter.');
+  if (!CATEGORIES.includes(category)) return fail(400, 'Kategori fasilitas tidak valid.');
+  if (!URGENCIES.includes(urgency)) return fail(400, 'Tingkat urgensi tidak valid.');
+  if (locationName.length < 4) return fail(400, 'Detail lokasi wajib diisi (nama jalan/gedung).');
+  if (!req.files || !req.files.length) return fail(400, 'Foto bukti kerusakan wajib diunggah.');
   if (reporterPhone && !/^[0-9+()\-\s]{8,20}$/.test(reporterPhone)) {
-    return res.status(400).json({ error: 'Nomor kontak/WhatsApp tidak valid.' });
+    return fail(400, 'Nomor kontak/WhatsApp tidak valid.');
   }
 
   const kind = String(body.kind || 'keluhan').trim();
   if (!['keluhan', 'usulan', 'informasi'].includes(kind)) {
-    return res.status(400).json({ error: 'Jenis laporan tidak valid.' });
+    return fail(400, 'Jenis laporan tidak valid.');
   }
 
   const flag = (value, fallback) => {
@@ -622,7 +851,7 @@ app.post('/api/reports', wargaOnly, uploadPhoto, (req, res) => {
   if (isPrivate) {
     const pin = String(body.accessPin || body.access_pin || '').trim();
     if (!/^[0-9]{4,6}$/.test(pin)) {
-      return res.status(400).json({ error: 'Laporan terkunci wajib memiliki PIN akses 4-6 digit.' });
+      return fail(400, 'Laporan terkunci wajib memiliki PIN akses 4-6 digit.');
     }
     accessPinHash = bcrypt.hashSync(pin, 10);
   }
@@ -632,10 +861,10 @@ app.post('/api/reports', wargaOnly, uploadPhoto, (req, res) => {
   if (incidentRaw) {
     const when = new Date(incidentRaw);
     if (Number.isNaN(when.getTime())) {
-      return res.status(400).json({ error: 'Waktu kejadian tidak valid.' });
+      return fail(400, 'Waktu kejadian tidak valid.');
     }
     if (when.getTime() > Date.now() + 3_600_000) {
-      return res.status(400).json({ error: 'Waktu kejadian tidak boleh di masa depan.' });
+      return fail(400, 'Waktu kejadian tidak boleh di masa depan.');
     }
     incidentAt = when.toISOString();
   }
@@ -683,15 +912,18 @@ app.post('/api/reports', wargaOnly, uploadPhoto, (req, res) => {
   const report = getReportById(reportId);
   publish(report, 'report:new');
   queueReportSync(report);
-  res.status(201).json({ ticketCode, report: { ...report } });
+  res.status(201).json({ ticketCode, report: publicReport(report) });
 });
 
 // "Saya juga mengalami": warga menambah dukungan pada laporan yang sudah ada.
 // Disimpan sebagai baris ber-support_id unik agar sinkronisasi antardatabase
 // idempoten; dukungan yang telat datang tetap mengikuti laporan yang sudah digabung.
-app.post('/api/public/reports/:code/support', wargaOnly, (req, res) => {
+app.post('/api/public/reports/:code/support', wargaOnly, interactionLimiter, (req, res) => {
   const report = getReportByCode(req.params.code);
   if (!report) return res.status(404).json({ error: 'Kode tiket tidak ditemukan.' });
+  if (report.is_private) {
+    return res.status(403).json({ error: 'Laporan rahasia tidak bisa didukung secara publik.' });
+  }
   if (report.merged_into) {
     return res.status(400).json({ error: `Laporan ini sudah digabungkan ke ${report.merged_into}.` });
   }
@@ -719,22 +951,83 @@ app.post('/api/public/reports/:code/support', wargaOnly, (req, res) => {
 
 // Login staf hanya ada di API portal petugas.
 if (ROLE === 'petugas') {
-app.post('/api/auth/login', (req, res) => {
+app.get('/api/auth/config', (_req, res) => {
+  res.json({ demoEnabled: DEMO_ENABLED });
+});
+
+app.post('/api/auth/login', loginLimiter, (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   if (!email || !password) return res.status(400).json({ error: 'Email dan password wajib diisi.' });
   const user = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(email);
-  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+  if (!user) {
+    log('warn', 'auth.login_failed', { email, reason: 'unknown_user', ip: req.ip });
     return res.status(401).json({ error: 'Email atau password salah.' });
+  }
+  if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+    const minutesLeft = Math.max(1, Math.ceil((new Date(user.locked_until).getTime() - Date.now()) / 60_000));
+    log('warn', 'auth.account_locked_hit', { userId: user.id, ip: req.ip });
+    return res.status(429).json({
+      error: `Akun terkunci sementara karena terlalu banyak percobaan gagal. Coba lagi dalam ${minutesLeft} menit.`,
+    });
+  }
+  if (!bcrypt.compareSync(password, user.password_hash)) {
+    const nextAttempts = Number(user.failed_login_attempts || 0) + 1;
+    if (nextAttempts >= MAX_FAILED_LOGINS) {
+      const lockedUntil = new Date(Date.now() + LOCKOUT_MS).toISOString();
+      db.prepare('UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?').run(
+        nextAttempts,
+        lockedUntil,
+        user.id
+      );
+      log('warn', 'auth.account_locked', { userId: user.id, email: user.email, ip: req.ip, lockedUntil });
+      return res.status(429).json({
+        error: 'Terlalu banyak percobaan gagal (5×). Akun dikunci selama 15 menit demi keamanan.',
+      });
+    }
+    db.prepare('UPDATE users SET failed_login_attempts = ? WHERE id = ?').run(nextAttempts, user.id);
+    log('warn', 'auth.login_failed', { userId: user.id, attempts: nextAttempts, ip: req.ip });
+    return res.status(401).json({
+      error: `Email atau password salah. Sisa percobaan sebelum terkunci: ${MAX_FAILED_LOGINS - nextAttempts}.`,
+    });
   }
   if (!user.is_active) {
     return res.status(403).json({ error: 'Akun ini sudah dinonaktifkan. Hubungi admin kota.' });
   }
-  createSession(res, user.id);
+  db.prepare('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?').run(user.id);
+  createSession(res, user.id, req);
+  log('info', 'auth.login_ok', { userId: user.id, role: user.role, ip: req.ip });
   res.json({ user: publicUser(user) });
 });
 
-app.post('/api/auth/demo', (req, res) => {
+app.post('/api/auth/change-password', requireAuth, loginLimiter, (req, res) => {
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ error: 'Password lama dan password baru wajib diisi.' });
+  }
+  if (newPassword.length < 10) {
+    return res.status(400).json({ error: 'Password baru minimal 10 karakter demi keamanan.' });
+  }
+  if (newPassword === currentPassword) {
+    return res.status(400).json({ error: 'Password baru tidak boleh sama dengan password lama.' });
+  }
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!user || !bcrypt.compareSync(currentPassword, user.password_hash)) {
+    return res.status(401).json({ error: 'Password lama tidak sesuai.' });
+  }
+  db.prepare('UPDATE users SET password_hash = ?, failed_login_attempts = 0, locked_until = NULL WHERE id = ?').run(
+    bcrypt.hashSync(newPassword, 10),
+    user.id
+  );
+  const keepToken = parseCookies(req)[SESSION_COOKIE];
+  const revokedSessions = revokeSessions(user.id, { keepToken });
+  log('info', 'auth.password_changed', { userId: user.id, revokedSessions });
+  res.json({ ok: true, revokedSessions });
+});
+
+if (DEMO_ENABLED) {
+app.post('/api/auth/demo', loginLimiter, (req, res) => {
   const role = String(req.body?.role || '');
   if (role !== 'admin' && role !== 'teknisi') return res.status(400).json({ error: 'Role demo tidak dikenal.' });
   const user = db
@@ -745,9 +1038,10 @@ app.post('/api/auth/demo', (req, res) => {
     )
     .get();
   if (!user) return res.status(404).json({ error: 'Akun demo belum tersedia.' });
-  createSession(res, user.id);
+  createSession(res, user.id, req);
   res.json({ user: publicUser(user) });
 });
+}
 }
 
 app.post('/api/auth/logout', (req, res) => {
@@ -877,7 +1171,12 @@ adminRouter.post('/reports/:id/comments', (req, res) => {
 adminRouter.get('/reports/:id', (req, res) => {
   const report = getReportById(Number(req.params.id));
   if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
-  res.json({ report: { ...report, sla: slaFor(report) }, timeline: getTimeline(report.id) });
+  res.json({
+    report: { ...report, sla: slaFor(report) },
+    timeline: getTimeline(report.id),
+    comments: getComments(report.id),
+    rating: ratingFor(report.id),
+  });
 });
 
 // Hapus permanen, khusus admin. Dipakai agar kriteria CRUD "Delete" terpenuhi
@@ -891,7 +1190,13 @@ adminRouter.delete('/reports/:id', (req, res) => {
   // pasangan tidak menghidupkan kembali laporan yang sudah dihapus.
   for (const row of db.prepare('SELECT id, payload FROM sync_outbox').all()) {
     try {
-      if (JSON.parse(row.payload)?.report?.ticket_code === report.ticket_code) {
+      const payload = JSON.parse(row.payload);
+      const matches =
+        payload?.report?.ticket_code === report.ticket_code ||
+        payload?.ticket_code === report.ticket_code ||
+        payload?.duplicate === report.ticket_code ||
+        payload?.target === report.ticket_code;
+      if (matches) {
         db.prepare('DELETE FROM sync_outbox WHERE id = ?').run(row.id);
       }
     } catch {
@@ -903,8 +1208,13 @@ adminRouter.delete('/reports/:id', (req, res) => {
   db.prepare('DELETE FROM reports WHERE id = ?').run(id);
 
   // Foto seed adalah aset demo bersama; yang dihapus hanya unggahan warga/teknisi.
-  for (const photo of [report.photo_before, report.photo_after]) {
-    if (!photo || !photo.startsWith('/uploads/') || photo.startsWith('/uploads/seed/')) continue;
+  const allPhotos = [report.photo_before, report.photo_after]
+    .filter(Boolean)
+    .flatMap((value) => String(value).split(','))
+    .map((value) => value.trim())
+    .filter(Boolean);
+  for (const photo of allPhotos) {
+    if (!photo.startsWith('/uploads/') || photo.startsWith('/uploads/seed/')) continue;
     try {
       fs.rmSync(path.join(uploadDir, path.basename(photo)), { force: true });
     } catch (error) {
@@ -967,6 +1277,11 @@ adminRouter.patch('/reports/:id', (req, res) => {
       logAction = 'Laporan diverifikasi';
       logNote = 'Laporan dinyatakan valid oleh pengurus kota.';
     } else if (status === 'menunggu') {
+      if (report.merged_into) {
+        return res.status(400).json({
+          error: `Laporan ini sudah digabungkan ke ${report.merged_into} dan tidak bisa dibuka kembali.`,
+        });
+      }
       if (report.status !== 'ditolak') return res.status(400).json({ error: 'Laporan hanya bisa dibuka kembali dari status ditolak.' });
       updates.push('rejection_reason = NULL', 'verified_at = NULL');
       logAction = 'Laporan dibuka kembali';
@@ -1018,8 +1333,10 @@ adminRouter.post('/reports/:id/assign', (req, res) => {
     return res.status(400).json({ error: 'Laporan yang sudah selesai atau ditolak tidak bisa ditugaskan.' });
   }
   const technicianId = Number(req.body?.technicianId);
-  const technician = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'teknisi'").get(technicianId);
-  if (!technician) return res.status(400).json({ error: 'Teknisi tidak ditemukan.' });
+  const technician = db
+    .prepare("SELECT * FROM users WHERE id = ? AND role = 'teknisi' AND is_active = 1")
+    .get(technicianId);
+  if (!technician) return res.status(400).json({ error: 'Teknisi aktif tidak ditemukan.' });
 
   db.prepare('UPDATE reports SET assigned_to = ?, updated_at = ? WHERE id = ?').run(technician.id, new Date().toISOString(), id);
   addLog({
@@ -1088,38 +1405,59 @@ adminRouter.post('/reports/:id/merge', (req, res) => {
   }
 
   const now = new Date().toISOString();
-  const movedSupports = db
-    .prepare('SELECT COUNT(*) AS total FROM report_supports WHERE report_id = ?')
-    .get(duplicate.id).total;
+  let movedSupports = 0;
+  let movedComments = 0;
+  const reasonBase = `Laporan ini digabungkan ke ${target.ticket_code} karena melaporkan kerusakan yang sama.`;
 
-  // Pindahkan dukungan ke laporan utama. UPDATE OR IGNORE menjaga bila ada baris
-  // yang sudah tercatat di laporan utama (support_id unik), lalu sisanya dibuang.
-  db.prepare('UPDATE OR IGNORE report_supports SET report_id = ? WHERE report_id = ?').run(target.id, duplicate.id);
-  db.prepare('DELETE FROM report_supports WHERE report_id = ?').run(duplicate.id);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    movedSupports = db
+      .prepare('SELECT COUNT(*) AS total FROM report_supports WHERE report_id = ?')
+      .get(duplicate.id).total;
+    movedComments = db
+      .prepare('SELECT COUNT(*) AS total FROM report_comments WHERE report_id = ?')
+      .get(duplicate.id).total;
 
-  const reason = `Laporan ini digabungkan ke ${target.ticket_code} karena melaporkan kerusakan yang sama. ${movedSupports} dukungan warga dialihkan ke laporan utama.`;
-  db.prepare(
-    "UPDATE reports SET status = 'ditolak', merged_into = ?, rejection_reason = ?, updated_at = ? WHERE id = ?"
-  ).run(target.ticket_code, reason, now, duplicate.id);
+    // Pindahkan dukungan & komentar ke laporan utama secara atomik.
+    db.prepare('UPDATE OR IGNORE report_supports SET report_id = ? WHERE report_id = ?').run(target.id, duplicate.id);
+    db.prepare('DELETE FROM report_supports WHERE report_id = ?').run(duplicate.id);
+    db.prepare('UPDATE OR IGNORE report_comments SET report_id = ? WHERE report_id = ?').run(target.id, duplicate.id);
+    db.prepare('DELETE FROM report_comments WHERE report_id = ?').run(duplicate.id);
 
-  addLog({
-    reportId: target.id,
-    actorId: req.user.id,
-    actorName: req.user.name,
-    action: 'Laporan digabungkan',
-    note: `${duplicate.ticket_code} (${duplicate.reporter_name}) digabungkan ke tiket ini. ${movedSupports} dukungan dialihkan.`,
-    at: now,
-  });
-  addLog({
-    reportId: duplicate.id,
-    actorId: req.user.id,
-    actorName: req.user.name,
-    action: 'Laporan digabungkan',
-    note: `Laporan digabungkan ke ${target.ticket_code} oleh ${req.user.name}.`,
-    from: duplicate.status,
-    to: 'ditolak',
-    at: now,
-  });
+    const dupRating = db.prepare('SELECT * FROM report_ratings WHERE report_id = ?').get(duplicate.id);
+    const targetRating = db.prepare('SELECT report_id FROM report_ratings WHERE report_id = ?').get(target.id);
+    if (dupRating && !targetRating) {
+      db.prepare('UPDATE report_ratings SET report_id = ? WHERE report_id = ?').run(target.id, duplicate.id);
+    }
+
+    const reason = `${reasonBase} ${movedSupports} dukungan warga dialihkan ke laporan utama.`;
+    db.prepare(
+      "UPDATE reports SET status = 'ditolak', merged_into = ?, rejection_reason = ?, updated_at = ? WHERE id = ?"
+    ).run(target.ticket_code, reason, now, duplicate.id);
+
+    addLog({
+      reportId: target.id,
+      actorId: req.user.id,
+      actorName: req.user.name,
+      action: 'Laporan digabungkan',
+      note: `${duplicate.ticket_code} (${duplicate.reporter_name}) digabungkan ke tiket ini. ${movedSupports} dukungan${movedComments ? ` dan ${movedComments} komentar` : ''} dialihkan.`,
+      at: now,
+    });
+    addLog({
+      reportId: duplicate.id,
+      actorId: req.user.id,
+      actorName: req.user.name,
+      action: 'Laporan digabungkan',
+      note: `Laporan digabungkan ke ${target.ticket_code} oleh ${req.user.name}.`,
+      from: duplicate.status,
+      to: 'ditolak',
+      at: now,
+    });
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 
   const freshTarget = getReportById(target.id);
   const freshDuplicate = getReportById(duplicate.id);
@@ -1219,6 +1557,7 @@ adminRouter.post('/users', (req, res) => {
     .run(name, email, phone, position, specialty, bcrypt.hashSync(password, 10), role, now);
 
   const created = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(result.lastInsertRowid));
+  queueUserSync(created);
   log('info', 'staff.created', { id: created.id, role, by: req.user.id });
   res.status(201).json({ user: staffSummary(created, req.user.id) });
 });
@@ -1296,6 +1635,7 @@ adminRouter.patch('/users/:id', (req, res) => {
   const revokedSessions = body.isActive !== undefined && !nextActive ? revokeSessions(id) : 0;
 
   const fresh = db.prepare(`${STAFF_SELECT} WHERE u.id = ? GROUP BY u.id`).get(id);
+  queueUserSync(fresh);
   log('info', 'staff.updated', {
     id,
     by: req.user.id,
@@ -1360,7 +1700,12 @@ techRouter.get('/reports/:id', (req, res) => {
   const report = getReportById(Number(req.params.id));
   if (!report) return res.status(404).json({ error: 'Laporan tidak ditemukan.' });
   if (report.assigned_to !== req.user.id) return res.status(403).json({ error: 'Laporan ini bukan tugas Anda.' });
-  res.json({ report: { ...report, sla: slaFor(report) }, timeline: getTimeline(report.id) });
+  res.json({
+    report: { ...report, sla: slaFor(report) },
+    timeline: getTimeline(report.id),
+    comments: getComments(report.id),
+    rating: ratingFor(report.id),
+  });
 });
 
 function loadOwnReport(req, res, next) {
@@ -1370,6 +1715,28 @@ function loadOwnReport(req, res, next) {
   req.report = report;
   return next();
 }
+
+techRouter.get('/reports/:id/comments', loadOwnReport, (req, res) => {
+  res.json({ comments: getComments(req.report.id) });
+});
+
+techRouter.post('/reports/:id/comments', loadOwnReport, (req, res) => {
+  const body = String(req.body?.body || '').trim();
+  if (body.length < 2 || body.length > 500) {
+    return res.status(400).json({ error: 'Komentar harus berisi 2-500 karakter.' });
+  }
+  const commentId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  db.prepare(
+    'INSERT INTO report_comments (comment_id, report_id, author_type, author_name, body, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(commentId, req.report.id, 'petugas', req.user.name, body, now);
+  enqueueOutbox('comment:added', {
+    ticket_code: req.report.ticket_code,
+    comment: { comment_id: commentId, author_type: 'petugas', author_name: req.user.name, body, created_at: now },
+  });
+  publish(getReportById(req.report.id), 'report:update');
+  res.status(201).json({ ok: true, comment_id: commentId });
+});
 
 techRouter.post('/reports/:id/start', loadOwnReport, (req, res) => {
   const report = req.report;
@@ -1394,16 +1761,20 @@ techRouter.post('/reports/:id/start', loadOwnReport, (req, res) => {
 });
 
 techRouter.post('/reports/:id/complete', loadOwnReport, uploadPhoto, (req, res) => {
+  const fail = (status, error) => {
+    cleanupUploadedFiles(req.files);
+    return res.status(status).json({ error });
+  };
   const report = req.report;
   if (!['dikerjakan', 'diterima'].includes(report.status)) {
-    return res.status(400).json({ error: 'Laporan ini tidak sedang dalam pengerjaan.' });
+    return fail(400, 'Laporan ini tidak sedang dalam pengerjaan.');
   }
-  if (!req.files || !req.files.length) return res.status(400).json({ error: 'Foto bukti setelah perbaikan wajib diunggah.' });
+  if (!req.files || !req.files.length) return fail(400, 'Foto bukti setelah perbaikan wajib diunggah.');
   const note = String(req.body?.note || '').trim();
-  if (note.length < 5) return res.status(400).json({ error: 'Catatan tindakan perbaikan minimal 5 karakter.' });
+  if (note.length < 5) return fail(400, 'Catatan tindakan perbaikan minimal 5 karakter.');
 
   const now = new Date().toISOString();
-  const photoAfter = `/uploads/${req.files[0].filename}`;
+  const photoAfter = req.files.map((file) => `/uploads/${file.filename}`).join(',');
   db.prepare(
     `UPDATE reports SET status = 'selesai', photo_after = ?, technician_note = ?, completed_at = ?, updated_at = ?
      WHERE id = ?`
@@ -1470,6 +1841,15 @@ function enqueueOutbox(event, payload) {
   void flushOutbox();
 }
 
+const MAX_SYNC_ATTEMPTS = 8;
+
+function moveOutboxToDeadLetter(row, errorMessage) {
+  db.prepare(
+    'INSERT INTO sync_dead_letter (event, payload, attempts, last_error, failed_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(row.event, row.payload, row.attempts + 1, String(errorMessage || '').slice(0, 500), new Date().toISOString());
+  db.prepare('DELETE FROM sync_outbox WHERE id = ?').run(row.id);
+}
+
 let syncing = false;
 
 async function flushOutbox() {
@@ -1490,8 +1870,8 @@ async function flushOutbox() {
           if (response.status >= 500) {
             throw new Error(`Portal pasangan sedang bermasalah (HTTP ${response.status}).`);
           }
-          // 4xx = payload memang tidak valid; jangan biarkan satu event
-          // menahan seluruh antrean sinkronisasi berikutnya.
+          // 4xx = payload memang tidak valid; pindahkan ke dead-letter agar tidak
+          // menahan antrean berikutnya sekaligus tidak hilang tanpa jejak.
           const detail = await response.text();
           metrics.markSyncRejected(detail);
           log('warn', 'sync.rejected', {
@@ -1500,24 +1880,90 @@ async function flushOutbox() {
             status: response.status,
             detail: detail.slice(0, 200),
           });
+          moveOutboxToDeadLetter(row, `HTTP ${response.status}: ${detail}`);
+          continue;
         }
         db.prepare('DELETE FROM sync_outbox WHERE id = ?').run(row.id);
         metrics.markSyncSent();
         log('debug', 'sync.sent', { event: row.event, outboxId: row.id });
       } catch (error) {
         const message = String(error?.message || error).slice(0, 200);
-        db.prepare('UPDATE sync_outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?').run(
+        const nextAttempts = row.attempts + 1;
+        metrics.markSyncFailure(message);
+        if (nextAttempts >= MAX_SYNC_ATTEMPTS) {
+          log('error', 'sync.dead_letter', { event: row.event, outboxId: row.id, error: message });
+          moveOutboxToDeadLetter(row, message);
+          continue;
+        }
+        db.prepare('UPDATE sync_outbox SET attempts = ?, last_error = ? WHERE id = ?').run(
+          nextAttempts,
           message,
           row.id
         );
-        metrics.markSyncFailure(message);
-        log('warn', 'sync.retry', { event: row.event, outboxId: row.id, error: message });
+        log('warn', 'sync.retry', { event: row.event, outboxId: row.id, attempts: nextAttempts, error: message });
         break; // dicoba lagi pada interval berikutnya
       }
     }
   } finally {
     syncing = false;
   }
+}
+
+// Kirim metadata akun petugas (tanpa password_hash) agar portal warga dapat
+// menampilkan nama & spesialisasi teknisi baru yang ditugaskan.
+function queueUserSync(user) {
+  if (!user?.id || !user?.email) return;
+  enqueueOutbox('user:upserted', {
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      position: user.position ?? null,
+      specialty: user.specialty ?? null,
+      role: user.role,
+      is_active: user.is_active ? 1 : 0,
+      created_at: user.created_at || new Date().toISOString(),
+    },
+  });
+}
+
+function applyRemoteUser({ user } = {}) {
+  if (!user?.id || !user?.email || !['admin', 'teknisi'].includes(user.role)) {
+    throw new Error('Payload user tidak lengkap.');
+  }
+  const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(user.id);
+  if (existing) {
+    db.prepare(
+      `UPDATE users SET name = ?, email = ?, position = ?, specialty = ?, role = ?, is_active = ?
+       WHERE id = ?`
+    ).run(
+      user.name,
+      user.email,
+      user.position ?? null,
+      user.specialty ?? null,
+      user.role,
+      user.is_active ? 1 : 0,
+      user.id
+    );
+  } else {
+    // Portal warga tidak membuka endpoint login, jadi isi hash placeholder acak.
+    const placeholderHash = bcrypt.hashSync(crypto.randomBytes(24).toString('hex'), 6);
+    db.prepare(
+      `INSERT OR IGNORE INTO users (id, name, email, phone, position, specialty, password_hash, role, is_active, created_at)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      user.id,
+      user.name,
+      user.email,
+      user.position ?? null,
+      user.specialty ?? null,
+      placeholderHash,
+      user.role,
+      user.is_active ? 1 : 0,
+      user.created_at || new Date().toISOString()
+    );
+  }
+  return user.id;
 }
 
 // Kirim salinan laporan + timeline ke database portal pasangan.
@@ -1644,17 +2090,34 @@ function applyRemoteRating({ ticket_code: ticketCode, rating } = {}) {
   return target.id;
 }
 
-// Pindahkan dukungan saat laporan digabungkan di portal pasangan (idempoten).
+// Pindahkan dukungan, komentar & rating saat laporan digabungkan di portal pasangan (idempoten).
 function applyRemoteMerge({ duplicate, target } = {}) {
   const source = getReportByCode(duplicate);
   const destination = getReportByCode(target);
   if (!source || !destination) throw new Error('Laporan untuk penggabungan tidak ditemukan.');
 
-  db.prepare('UPDATE OR IGNORE report_supports SET report_id = ? WHERE report_id = ?').run(
-    destination.id,
-    source.id
-  );
-  db.prepare('DELETE FROM report_supports WHERE report_id = ?').run(source.id);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('UPDATE OR IGNORE report_supports SET report_id = ? WHERE report_id = ?').run(
+      destination.id,
+      source.id
+    );
+    db.prepare('DELETE FROM report_supports WHERE report_id = ?').run(source.id);
+    db.prepare('UPDATE OR IGNORE report_comments SET report_id = ? WHERE report_id = ?').run(
+      destination.id,
+      source.id
+    );
+    db.prepare('DELETE FROM report_comments WHERE report_id = ?').run(source.id);
+    const dupRating = db.prepare('SELECT * FROM report_ratings WHERE report_id = ?').get(source.id);
+    const targetRating = db.prepare('SELECT report_id FROM report_ratings WHERE report_id = ?').get(destination.id);
+    if (dupRating && !targetRating) {
+      db.prepare('UPDATE report_ratings SET report_id = ? WHERE report_id = ?').run(destination.id, source.id);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 
   publish(getReportById(destination.id), 'report:update');
   return destination.id;
@@ -1672,15 +2135,37 @@ function applyRemoteDelete({ ticket_code: ticketCode }) {
   return code;
 }
 
+function tokensEqual(a, b) {
+  const left = Buffer.from(String(a || ''));
+  const right = Buffer.from(String(b || ''));
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
 app.post('/internal/sync', (req, res) => {
-  if (req.headers['x-sync-token'] !== SYNC_TOKEN) {
+  if (!tokensEqual(req.headers['x-sync-token'], SYNC_TOKEN)) {
     return res.status(403).json({ error: 'Token sinkronisasi tidak valid.' });
   }
   const { event, payload } = req.body || {};
-  if (!['report:created', 'report:changed', 'report:deleted', 'support:added', 'report:merged', 'rating:added', 'comment:added'].includes(event)) {
+  if (
+    ![
+      'report:created',
+      'report:changed',
+      'report:deleted',
+      'support:added',
+      'report:merged',
+      'rating:added',
+      'comment:added',
+      'user:upserted',
+    ].includes(event)
+  ) {
     return res.status(400).json({ error: 'Event sinkronisasi tidak dikenal.' });
   }
   try {
+    if (event === 'user:upserted') {
+      applyRemoteUser(payload || {});
+      return res.json({ ok: true });
+    }
     if (event === 'support:added') {
       applyRemoteSupport(payload || {});
       return res.json({ ok: true });
@@ -1776,12 +2261,14 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'Terjadi kesalahan pada server.' });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, BIND_HOST, () => {
   log('info', 'api.start', {
     role: ROLE,
+    host: BIND_HOST,
     port: PORT,
     database: path.basename(DB_FILE),
     peer: PEER_URL,
     uploads: uploadDir,
+    demoEnabled: DEMO_ENABLED,
   });
 });

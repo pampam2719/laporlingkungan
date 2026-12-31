@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img" aria-label="Ilustrasi saluran air tersumbat">
+  <rect width="640" height="400" fill="#e2e8f0"/>
+  <rect y="180" width="640" height="42" fill="#94a3b8"/>
+  <rect y="222" width="640" height="90" fill="#475569"/>
+  <rect y="240" width="640" height="58" fill="#0284c7" opacity="0.55"/>
+  <path d="M0 264 Q80 250 160 264 T320 264 T480 264 T640 264 L640 298 L0 298 Z" fill="#0369a1" opacity="0.5"/>
+  <ellipse cx="290" cy="264" rx="44" ry="16" fill="#78716c"/>
+  <circle cx="255" cy="256" r="14" fill="#a8a29e"/>
+  <circle cx="322" cy="258" r="12" fill="#57534e"/>
+  <rect x="275" y="248" width="38" height="16" rx="5" fill="#16a34a" opacity="0.8"/>
+  <rect y="312" width="640" height="88" fill="#1e293b"/>
+  <g font-family="system-ui, -apple-system, sans-serif">
+    <rect x="24" y="24" width="184" height="32" rx="16" fill="#d97706"/>
+    <text x="116" y="45" fill="#ffffff" font-size="13" font-weight="700" text-anchor="middle">DRAINASE · TERSUMBAT</text>
+    <text x="320" y="346" fill="#f8fafc" font-size="20" font-weight="700" text-anchor="middle">Saluran Air Gang Anggrek</text>
+    <text x="320" y="372" fill="#cbd5e1" font-size="13" text-anchor="middle">Ilustrasi data demo · Genangan akibat sumbatan</text>
+  </g>
+</svg>

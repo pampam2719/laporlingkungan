@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img" aria-label="Ilustrasi pohon tumbang menutup jalan">
+  <rect width="640" height="400" fill="#cbd5e1"/>
+  <rect y="220" width="640" height="92" fill="#475569"/>
+  <line x1="0" y1="266" x2="640" y2="266" stroke="#facc15" stroke-width="5" stroke-dasharray="32 24"/>
+  <g transform="rotate(-14 310 245)">
+    <rect x="120" y="232" width="320" height="28" rx="12" fill="#78350f"/>
+    <circle cx="430" cy="236" r="56" fill="#15803d"/>
+    <circle cx="468" cy="204" r="38" fill="#166534"/>
+    <circle cx="400" cy="202" r="34" fill="#16a34a" opacity="0.85"/>
+  </g>
+  <rect y="312" width="640" height="88" fill="#1e293b"/>
+  <g font-family="system-ui, -apple-system, sans-serif">
+    <rect x="24" y="24" width="184" height="32" rx="16" fill="#64748b"/>
+    <text x="116" y="45" fill="#ffffff" font-size="13" font-weight="700" text-anchor="middle">DITOLAK · BUKAN ASET</text>
+    <text x="320" y="346" fill="#f8fafc" font-size="20" font-weight="700" text-anchor="middle">Pohon Tumbang Jl. Kenanga</text>
+    <text x="320" y="372" fill="#cbd5e1" font-size="13" text-anchor="middle">Ilustrasi data demo · Diteruskan ke instansi terkait</text>
+  </g>
+</svg>

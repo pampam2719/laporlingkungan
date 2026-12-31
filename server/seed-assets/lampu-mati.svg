@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img" aria-label="Ilustrasi lampu jalan mati">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="400" fill="url(#sky)"/>
+  <circle cx="510" cy="80" r="28" fill="#cbd5e1" opacity="0.22"/>
+  <rect y="300" width="640" height="100" fill="#0b1220"/>
+  <rect x="0" y="294" width="640" height="8" fill="#334155"/>
+  <rect x="295" y="100" width="14" height="200" rx="4" fill="#475569"/>
+  <path d="M302 110 Q302 72 365 72 L392 72" stroke="#64748b" stroke-width="10" fill="none" stroke-linecap="round"/>
+  <ellipse cx="395" cy="80" rx="28" ry="12" fill="#334155" stroke="#475569" stroke-width="3"/>
+  <circle cx="395" cy="87" r="9" fill="#1f2937"/>
+  <path d="M386 98 L404 98 L398 112 L392 112 Z" fill="#334155" opacity="0.4"/>
+  <g fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif">
+    <rect x="24" y="24" width="176" height="32" rx="16" fill="#dc2626" opacity="0.9"/>
+    <text x="112" y="45" font-size="13" font-weight="700" text-anchor="middle">SEBELUM · LAMPU MATI</text>
+    <text x="320" y="346" font-size="20" font-weight="700" text-anchor="middle" opacity="0.92">Lampu Jalan Gang Melati</text>
+    <text x="320" y="372" font-size="13" text-anchor="middle" fill="#94a3b8">Ilustrasi data demo · Kondisi gelap sebelum perbaikan</text>
+  </g>
+</svg>
